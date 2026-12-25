@@ -54,6 +54,6 @@ coll = COLLECT(
 app = BUNDLE(
     coll,
     name='MediaDedup.app',
-    icon=None,
+    icon='assets/MediaDedup.icns',
     bundle_identifier='com.local.mediadedup',
 )

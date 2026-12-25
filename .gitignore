@@ -26,3 +26,7 @@ dist/
 ._*
 .AppleDouble
 .LSOverride
+
+# Design tool runtime cache
+.impeccable/mocks/
+.impeccable/review/

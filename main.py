@@ -88,16 +88,21 @@ def main():
         _selftest()
         return
     try:
+        from PyQt5.QtCore import Qt
         from PyQt5.QtWidgets import QApplication
     except ImportError:
         print("缺少依赖 PyQt5，请先安装：")
         print("  pip install -r requirements.txt")
         sys.exit(1)
 
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+
     from ui.main_window import MainWindow
 
     app = QApplication(sys.argv)
-    app.setApplicationName("本地媒体查重工具")
+    app.setApplicationName("MediaDedup")
+    app.setApplicationDisplayName("MediaDedup")
     window = MainWindow()
     window.show()
     sys.exit(app.exec_())

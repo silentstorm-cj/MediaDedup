@@ -1,0 +1,817 @@
+"""Calibrated Darkroom design tokens and master Qt stylesheet for MediaDedup.
+
+Uses an achromatic neutral charcoal/obsidian tonal ramp so photos and videos
+retain accurate perceived color while interface chrome recedes cleanly.
+"""
+from __future__ import annotations
+
+from PyQt5.QtGui import QColor
+
+# ---------------------------------------------------------------------------
+# Calibrated neutral tonal ramp (11-step darkroom discipline)
+# ---------------------------------------------------------------------------
+BG_STAGE = "#08090C"       # Media viewport / video frame backdrop
+BG_GROUND = "#0D0F13"      # Root window & recessed strips
+BG_CHROME = "#12141A"      # Top bar, bottom bar, tab header
+BG_PANEL = "#151820"       # Main workspace list / inspector plane
+BG_ELEVATED = "#1B1F29"    # Group headers, inputs, pills
+BG_HOVER = "#222733"       # Hover states
+BG_ACTIVE = "#2A3040"      # Pressed states
+
+BORDER_HAIRLINE = "#222631"  # Structural 1px dividers (replaces heavy card boxes)
+BORDER_CONTROL = "#2E3442"   # Interactive control outlines
+BORDER_STRONG = "#414A5E"    # Hover / focused neutral outlines
+
+TEXT_PRIMARY = "#F2F4F8"     # Primary copy & active labels
+TEXT_SECONDARY = "#A3ACBC"   # Secondary labels & metadata
+TEXT_MUTED = "#7E8799"       # Captions, paths, hints (readable on dark grounds)
+TEXT_DISABLED = "#555D6E"
+
+# ---------------------------------------------------------------------------
+# Disciplined semantic accents
+# ---------------------------------------------------------------------------
+ACCENT_BLUE = "#2563EB"
+ACCENT_BLUE_HOVER = "#3B82F6"
+ACCENT_BLUE_PRESSED = "#1D4ED8"
+ACCENT_BLUE_SOFT = "#152540"
+ACCENT_BLUE_TEXT = "#7CB3FF"
+
+SEM_GREEN = "#34D399"
+SEM_GREEN_BG = "#0F2921"
+SEM_GREEN_BORDER = "#1D5944"
+
+SEM_CYAN = "#38BDF8"
+SEM_CYAN_BG = "#0D2433"
+SEM_CYAN_BORDER = "#1C4F6E"
+
+SEM_AMBER = "#FBBF24"
+SEM_AMBER_BG = "#2A200E"
+SEM_AMBER_BORDER = "#664C1A"
+
+SEM_ORANGE = "#FB923C"
+SEM_ORANGE_BG = "#2C1B10"
+SEM_ORANGE_BORDER = "#6E3F1C"
+
+SEM_VIOLET = "#A78BFA"
+SEM_VIOLET_BG = "#1F1933"
+SEM_VIOLET_BORDER = "#4C3B80"
+
+SEM_TEAL = "#2DD4BF"
+SEM_TEAL_BG = "#0E2927"
+SEM_TEAL_BORDER = "#1C5C56"
+
+SEM_ROSE = "#F87171"
+SEM_ROSE_BG = "#2C1618"
+SEM_ROSE_BORDER = "#6E2E33"
+SEM_DANGER_FILL = "#DC2626"
+SEM_DANGER_HOVER = "#EF4444"
+SEM_DANGER_PRESSED = "#B91C1C"
+
+# ---------------------------------------------------------------------------
+# Tag visual grammar: (foreground, pill_bg, pill_border, short_badge)
+# ---------------------------------------------------------------------------
+TAG_STYLE = {
+    "image_exact":           (SEM_GREEN,  SEM_GREEN_BG,  SEM_GREEN_BORDER,  "完全相同图片"),
+    "image_similar":         (SEM_VIOLET, SEM_VIOLET_BG, SEM_VIOLET_BORDER, "相似图片"),
+    "video_exact":           (ACCENT_BLUE_TEXT, ACCENT_BLUE_SOFT, "#254B82", "完全重复视频"),
+    "video_same":            (SEM_CYAN,   SEM_CYAN_BG,   SEM_CYAN_BORDER,   "同一内容视频"),
+    "video_contained":       (SEM_ORANGE, SEM_ORANGE_BG, SEM_ORANGE_BORDER, "被长片包含"),
+    "video_segment":         (SEM_AMBER,  SEM_AMBER_BG,  SEM_AMBER_BORDER,  "含相同片段"),
+    "video_ocr":             (SEM_VIOLET, SEM_VIOLET_BG, SEM_VIOLET_BORDER, "字幕相似"),
+    "video_review":          (SEM_AMBER,  SEM_AMBER_BG,  SEM_AMBER_BORDER,  "疑似相似"),
+    "video_merge_suggested": (SEM_TEAL,   SEM_TEAL_BG,   SEM_TEAL_BORDER,   "中段重叠"),
+}
+
+TAG_COLORS = {k: QColor(v[0]) for k, v in TAG_STYLE.items()}
+
+LOG_COLORS = {
+    "info": "#B6C0D1",
+    "warn": SEM_AMBER,
+    "error": SEM_ROSE,
+    "ocr": SEM_CYAN,
+}
+
+
+def build_stylesheet(assets: dict[str, str]) -> str:
+    """Build the unified macOS darkroom QSS using verified ASCII asset URLs."""
+    chk_off = assets["check_off"]
+    chk_on = assets["check_on"]
+    chk_dis = assets["check_disabled"]
+    t_off = assets["tree_check_off"]
+    t_on = assets["tree_check_on"]
+    chev_down = assets["chevron_down"]
+    br_closed = assets["branch_closed"]
+    br_open = assets["branch_open"]
+
+    return f"""
+    * {{
+        font-family: ".AppleSystemUIFont", "PingFang SC", "SF Pro Text", "Helvetica Neue", Arial;
+        font-size: 13px;
+    }}
+    QMainWindow, QWidget#centralRoot {{
+        background: {BG_GROUND};
+        color: {TEXT_PRIMARY};
+    }}
+    QDialog {{
+        background: {BG_CHROME};
+        color: {TEXT_PRIMARY};
+    }}
+    QMessageBox {{
+        background: {BG_CHROME};
+        color: {TEXT_PRIMARY};
+    }}
+    QMessageBox QLabel {{
+        color: {TEXT_PRIMARY};
+        background: transparent;
+    }}
+    QWidget {{
+        background: transparent;
+        color: {TEXT_PRIMARY};
+    }}
+    QLabel {{
+        color: {TEXT_PRIMARY};
+        background: transparent;
+    }}
+
+    /* ---------- Top Studio Header & Parameter Ribbon ---------- */
+    QFrame#topHeader {{
+        background: {BG_CHROME};
+        border: none;
+        border-bottom: 1px solid {BORDER_HAIRLINE};
+    }}
+    QLabel#brandTitle {{
+        color: {TEXT_PRIMARY};
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: -0.2px;
+    }}
+    QLabel#brandSubtitle {{
+        color: {TEXT_MUTED};
+        font-size: 11px;
+        background: {BG_ELEVATED};
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 4px;
+        padding: 1px 6px;
+    }}
+    QFrame#paramRibbon {{
+        background: {BG_GROUND};
+        border: none;
+        border-bottom: 1px solid {BORDER_HAIRLINE};
+    }}
+    QFrame#ribbonDivider {{
+        background: {BORDER_HAIRLINE};
+        max-width: 1px;
+        min-width: 1px;
+        margin: 6px 2px;
+    }}
+    QLabel#fieldLabel {{
+        color: {TEXT_SECONDARY};
+        font-size: 12px;
+    }}
+    QLabel#monoValue {{
+        color: {TEXT_PRIMARY};
+        font-family: "Menlo", Monaco;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QLabel#decodeLabel {{
+        color: {TEXT_MUTED};
+        font-size: 11px;
+    }}
+    QLabel#decodeBadge {{
+        color: {TEXT_SECONDARY};
+        background: {BG_ELEVATED};
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 5px;
+        padding: 2px 8px;
+        font-size: 11px;
+    }}
+
+    /* ---------- Path Command Pill ---------- */
+    QFrame#pathPill {{
+        background: {BG_STAGE};
+        border: 1px solid {BORDER_CONTROL};
+        border-radius: 8px;
+    }}
+    QFrame#pathPill:hover {{
+        border-color: {BORDER_STRONG};
+    }}
+    QLineEdit#pathInput {{
+        background: transparent;
+        border: none;
+        color: {TEXT_PRIMARY};
+        padding: 5px 4px;
+        selection-background-color: {ACCENT_BLUE};
+    }}
+    QLineEdit#pathInput::placeholder {{
+        color: {TEXT_MUTED};
+    }}
+    QPushButton#pathPickBtn {{
+        background: {BG_ELEVATED};
+        color: {TEXT_PRIMARY};
+        border: none;
+        border-left: 1px solid {BORDER_HAIRLINE};
+        border-top-right-radius: 7px;
+        border-bottom-right-radius: 7px;
+        border-top-left-radius: 0px;
+        border-bottom-left-radius: 0px;
+        padding: 5px 12px;
+        min-height: 22px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#pathPickBtn:hover {{
+        background: {BG_HOVER};
+        color: #FFFFFF;
+    }}
+    QPushButton#pathPickBtn:pressed {{
+        background: {BG_ACTIVE};
+    }}
+
+    /* ---------- General Inputs & Combos ---------- */
+    QLineEdit {{
+        background: {BG_STAGE};
+        color: {TEXT_PRIMARY};
+        border: 1px solid {BORDER_CONTROL};
+        border-radius: 7px;
+        padding: 5px 9px;
+        selection-background-color: {ACCENT_BLUE};
+    }}
+    QLineEdit:hover {{
+        border-color: {BORDER_STRONG};
+    }}
+    QLineEdit:focus {{
+        border-color: {ACCENT_BLUE_HOVER};
+        background: #07080A;
+    }}
+    QLineEdit::placeholder {{
+        color: {TEXT_MUTED};
+    }}
+    QLineEdit#compactInput {{
+        background: {BG_STAGE};
+        color: {TEXT_PRIMARY};
+        border: 1px solid {BORDER_CONTROL};
+        border-radius: 6px;
+        padding: 2px 6px;
+        font-family: "Menlo", Monaco;
+        font-size: 12px;
+    }}
+    QLineEdit#compactInput:focus {{
+        border-color: {ACCENT_BLUE_HOVER};
+    }}
+
+    QComboBox {{
+        background: {BG_ELEVATED};
+        color: {TEXT_PRIMARY};
+        border: 1px solid {BORDER_CONTROL};
+        border-radius: 7px;
+        padding: 4px 26px 4px 10px;
+        min-height: 20px;
+        font-size: 12px;
+    }}
+    QComboBox:hover {{
+        background: {BG_HOVER};
+        border-color: {BORDER_STRONG};
+    }}
+    QComboBox:focus {{
+        border-color: {ACCENT_BLUE_HOVER};
+    }}
+    QComboBox::drop-down {{
+        subcontrol-origin: padding;
+        subcontrol-position: top right;
+        width: 24px;
+        border: none;
+        background: transparent;
+    }}
+    QComboBox::down-arrow {{
+        image: url("{chev_down}");
+        width: 12px;
+        height: 12px;
+    }}
+    QComboBox QAbstractItemView {{
+        background: {BG_ELEVATED};
+        color: {TEXT_PRIMARY};
+        border: 1px solid {BORDER_STRONG};
+        border-radius: 7px;
+        padding: 4px;
+        selection-background-color: {ACCENT_BLUE_SOFT};
+        selection-color: #FFFFFF;
+        outline: none;
+    }}
+    QComboBox QAbstractItemView::item {{
+        min-height: 28px;
+        padding: 2px 8px;
+        border-radius: 5px;
+    }}
+
+    /* ---------- Buttons ---------- */
+    QPushButton {{
+        background: {BG_ELEVATED};
+        color: {TEXT_PRIMARY};
+        border: 1px solid {BORDER_CONTROL};
+        border-radius: 7px;
+        padding: 5px 12px;
+        min-height: 20px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton:hover {{
+        background: {BG_HOVER};
+        border-color: {BORDER_STRONG};
+        color: #FFFFFF;
+    }}
+    QPushButton:pressed {{
+        background: {BG_ACTIVE};
+    }}
+    QPushButton:disabled {{
+        background: #16181F;
+        color: {TEXT_DISABLED};
+        border-color: #20242E;
+    }}
+
+    QPushButton#primaryBtn {{
+        background: {ACCENT_BLUE};
+        color: #FFFFFF;
+        border: 1px solid #3B82F6;
+        padding: 6px 16px;
+        min-height: 20px;
+        font-weight: 600;
+    }}
+    QPushButton#primaryBtn:hover {{
+        background: {ACCENT_BLUE_HOVER};
+        border-color: #60A5FA;
+    }}
+    QPushButton#primaryBtn:pressed {{
+        background: {ACCENT_BLUE_PRESSED};
+    }}
+    QPushButton#primaryBtn:disabled {{
+        background: #1A2842;
+        color: #6E88B5;
+        border-color: #223456;
+    }}
+    QPushButton#primaryBtn[permanentAction="true"] {{
+        background: {SEM_DANGER_FILL};
+        border-color: {SEM_DANGER_HOVER};
+        color: #FFFFFF;
+    }}
+    QPushButton#primaryBtn[permanentAction="true"]:hover {{
+        background: {SEM_DANGER_HOVER};
+    }}
+
+    QPushButton#dangerBtn {{
+        background: {SEM_ROSE_BG};
+        color: {SEM_ROSE};
+        border: 1px solid {SEM_ROSE_BORDER};
+        font-weight: 500;
+    }}
+    QPushButton#dangerBtn:hover {{
+        background: {SEM_DANGER_FILL};
+        color: #FFFFFF;
+        border-color: {SEM_DANGER_HOVER};
+    }}
+    QPushButton#dangerBtn:pressed {{
+        background: {SEM_DANGER_PRESSED};
+    }}
+    QPushButton#dangerBtn:disabled {{
+        background: transparent;
+        color: #5C494B;
+        border-color: #282023;
+    }}
+    QPushButton#dangerBtn[hasSelection="true"] {{
+        background: {SEM_DANGER_FILL};
+        color: #FFFFFF;
+        border-color: {SEM_DANGER_HOVER};
+        font-weight: 600;
+    }}
+    QPushButton#dangerBtn[hasSelection="true"]:hover {{
+        background: {SEM_DANGER_HOVER};
+    }}
+
+    QPushButton#ghostBtn {{
+        background: transparent;
+        color: {TEXT_SECONDARY};
+        border: 1px solid {BORDER_CONTROL};
+    }}
+    QPushButton#ghostBtn:hover {{
+        background: {BG_HOVER};
+        color: {TEXT_PRIMARY};
+        border-color: {BORDER_STRONG};
+    }}
+    QPushButton#ghostBtn:pressed {{
+        background: {BG_ACTIVE};
+    }}
+    QPushButton#ghostBtn:disabled {{
+        background: transparent;
+        color: {TEXT_DISABLED};
+        border-color: #1E212B;
+    }}
+
+    QPushButton#subtleBtn {{
+        background: transparent;
+        color: {TEXT_SECONDARY};
+        border: 1px solid transparent;
+        padding: 4px 9px;
+    }}
+    QPushButton#subtleBtn:hover {{
+        background: {BG_ELEVATED};
+        color: {TEXT_PRIMARY};
+        border-color: {BORDER_HAIRLINE};
+    }}
+    QPushButton#subtleBtn:disabled {{
+        color: {TEXT_DISABLED};
+    }}
+
+    QPushButton#playBtn {{
+        background: {BG_ELEVATED};
+        border: 1px solid {BORDER_CONTROL};
+        border-radius: 15px;
+        padding: 0px;
+        min-height: 0px;
+    }}
+    QPushButton#playBtn:hover {{
+        background: {ACCENT_BLUE};
+        border-color: {ACCENT_BLUE_HOVER};
+    }}
+
+    /* ---------- Checkboxes (Crisp Custom Retina Indicators) ---------- */
+    QCheckBox {{
+        color: {TEXT_SECONDARY};
+        spacing: 7px;
+        font-size: 12px;
+    }}
+    QCheckBox:hover {{
+        color: {TEXT_PRIMARY};
+    }}
+    QCheckBox#permanentOpt {{
+        color: {SEM_ROSE};
+        font-weight: 500;
+    }}
+    QCheckBox::indicator {{
+        width: 15px;
+        height: 15px;
+        image: url("{chk_off}");
+    }}
+    QCheckBox::indicator:checked {{
+        image: url("{chk_on}");
+    }}
+    QCheckBox::indicator:disabled {{
+        image: url("{chk_dis}");
+    }}
+
+    /* ---------- Sliders ---------- */
+    QSlider::groove:horizontal {{
+        height: 4px;
+        border-radius: 2px;
+        background: {BORDER_CONTROL};
+    }}
+    QSlider::sub-page:horizontal {{
+        background: {ACCENT_BLUE_HOVER};
+        border-radius: 2px;
+    }}
+    QSlider::add-page:horizontal {{
+        background: {BORDER_CONTROL};
+        border-radius: 2px;
+    }}
+    QSlider::handle:horizontal {{
+        width: 14px;
+        height: 14px;
+        margin: -5px 0;
+        border-radius: 7px;
+        background: #F8FAFC;
+        border: 2px solid {ACCENT_BLUE};
+    }}
+    QSlider::handle:horizontal:hover {{
+        background: #FFFFFF;
+        border-color: {ACCENT_BLUE_TEXT};
+    }}
+
+    QSlider#videoTimeline::groove:horizontal {{
+        height: 5px;
+        background: #252A36;
+        border-radius: 2px;
+    }}
+    QSlider#videoTimeline::sub-page:horizontal {{
+        background: {ACCENT_BLUE_HOVER};
+        border-radius: 2px;
+    }}
+    QSlider#videoTimeline::handle:horizontal {{
+        width: 12px;
+        height: 12px;
+        margin: -4px 0;
+        border-radius: 6px;
+        background: #FFFFFF;
+        border: 2px solid {ACCENT_BLUE};
+    }}
+
+    /* ---------- Left Workspace: Flush Metrics Strip & Tree ---------- */
+    QFrame#resultPanel {{
+        background: {BG_PANEL};
+        border: none;
+        border-right: 1px solid {BORDER_HAIRLINE};
+    }}
+    QFrame#statsStrip {{
+        background: {BG_CHROME};
+        border: none;
+        border-bottom: 1px solid {BORDER_HAIRLINE};
+    }}
+    QFrame#statCard {{
+        background: transparent;
+        border: none;
+        border-right: 1px solid {BORDER_HAIRLINE};
+    }}
+    QFrame#statCard[last="true"] {{
+        border-right: none;
+    }}
+    QLabel#statTitle {{
+        color: {TEXT_MUTED};
+        font-size: 11px;
+        font-weight: 500;
+    }}
+    QLabel#statValue {{
+        font-family: "Menlo", Monaco, ".AppleSystemUIFont";
+        font-size: 16px;
+        font-weight: 700;
+    }}
+    QFrame#filterBar {{
+        background: {BG_PANEL};
+        border: none;
+        border-bottom: 1px solid {BORDER_HAIRLINE};
+    }}
+    QFrame#feedbackStrip {{
+        background: #12151C;
+        border: none;
+        border-bottom: 1px solid {BORDER_HAIRLINE};
+    }}
+    QLabel#panelTitle {{
+        color: {TEXT_PRIMARY};
+        font-size: 13px;
+        font-weight: 600;
+    }}
+    QLabel#resultCount {{
+        color: {TEXT_MUTED};
+        font-family: "Menlo", Monaco;
+        font-size: 11px;
+    }}
+
+    QTreeWidget {{
+        background: {BG_PANEL};
+        color: {TEXT_PRIMARY};
+        border: none;
+        outline: none;
+        alternate-background-color: {BG_PANEL};
+        selection-background-color: transparent;
+        show-decoration-selected: 1;
+    }}
+    QTreeWidget::item {{
+        height: 34px;
+        padding: 0px;
+        border: none;
+    }}
+    QTreeWidget::indicator {{
+        width: 15px;
+        height: 15px;
+    }}
+    QTreeWidget::indicator:unchecked {{
+        image: url("{t_off}");
+    }}
+    QTreeWidget::indicator:checked {{
+        image: url("{t_on}");
+    }}
+    QTreeWidget::branch {{
+        background: transparent;
+    }}
+    QTreeWidget::branch:has-children:!has-siblings:closed,
+    QTreeWidget::branch:closed:has-children:has-siblings {{
+        image: url("{br_closed}");
+    }}
+    QTreeWidget::branch:open:has-children:!has-siblings,
+    QTreeWidget::branch:open:has-children:has-siblings {{
+        image: url("{br_open}");
+    }}
+    QHeaderView {{
+        background: {BG_CHROME};
+        border: none;
+    }}
+    QHeaderView::section {{
+        background: {BG_CHROME};
+        color: {TEXT_MUTED};
+        border: none;
+        border-bottom: 1px solid {BORDER_HAIRLINE};
+        padding: 7px 10px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+
+    /* ---------- Right Workspace: Darkroom Screening Stage ---------- */
+    QTabWidget#detailTabs::pane {{
+        border: none;
+        background: {BG_STAGE};
+    }}
+    QTabWidget#detailTabs::tab-bar {{
+        alignment: left;
+    }}
+    QTabBar {{
+        background: {BG_CHROME};
+        border-bottom: 1px solid {BORDER_HAIRLINE};
+    }}
+    QTabBar::tab {{
+        background: transparent;
+        color: {TEXT_MUTED};
+        border: none;
+        border-bottom: 2px solid transparent;
+        padding: 11px 18px;
+        margin-right: 2px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QTabBar::tab:selected {{
+        color: {TEXT_PRIMARY};
+        border-bottom-color: {ACCENT_BLUE_HOVER};
+    }}
+    QTabBar::tab:hover:!selected {{
+        color: {TEXT_PRIMARY};
+        background: #181B23;
+    }}
+
+    QFrame#previewPanel {{
+        background: {BG_STAGE};
+        border: none;
+    }}
+    QLabel#previewArea {{
+        background: {BG_STAGE};
+        border: none;
+        color: {TEXT_MUTED};
+        font-size: 13px;
+    }}
+    QFrame#videoPaneCard {{
+        background: #101217;
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 8px;
+    }}
+    QLabel#videoFrame {{
+        background: #050608;
+        color: {TEXT_MUTED};
+        border: none;
+        border-radius: 5px;
+        min-height: 120px;
+    }}
+    QLabel#videoName {{
+        color: {TEXT_PRIMARY};
+        font-size: 12px;
+        font-weight: 600;
+        background: transparent;
+        padding: 2px 4px;
+    }}
+    QLabel#videoTime {{
+        color: {TEXT_SECONDARY};
+        font-family: "Menlo", Monaco;
+        font-size: 11px;
+    }}
+    QLabel#matchRangeLabel {{
+        color: {SEM_GREEN};
+        background: {SEM_GREEN_BG};
+        border: 1px solid {SEM_GREEN_BORDER};
+        border-radius: 7px;
+        padding: 7px 10px;
+        font-size: 12px;
+    }}
+    QFrame#inspectorFooter {{
+        background: {BG_CHROME};
+        border: none;
+        border-top: 1px solid {BORDER_HAIRLINE};
+    }}
+    QLabel#previewInfo {{
+        color: {TEXT_SECONDARY};
+        font-size: 11px;
+    }}
+
+    QFrame#logPanel {{
+        background: {BG_STAGE};
+        border: none;
+    }}
+    QTextEdit#logView {{
+        background: {BG_STAGE};
+        color: {TEXT_SECONDARY};
+        border: none;
+        padding: 8px;
+        font-family: "Menlo", Monaco;
+        font-size: 12px;
+    }}
+
+    /* ---------- Bottom Action & Status Bar ---------- */
+    QFrame#actionBar {{
+        background: {BG_CHROME};
+        border: none;
+        border-top: 1px solid {BORDER_HAIRLINE};
+    }}
+    QLabel#phaseLabel {{
+        color: {TEXT_PRIMARY};
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QLabel#scanCount {{
+        color: {TEXT_MUTED};
+        font-family: "Menlo", Monaco;
+        font-size: 11px;
+    }}
+    QProgressBar {{
+        border: none;
+        background: {BORDER_HAIRLINE};
+        border-radius: 2px;
+    }}
+    QProgressBar::chunk {{
+        background: {ACCENT_BLUE_HOVER};
+        border-radius: 2px;
+    }}
+    QLabel#selectionSummary {{
+        color: {SEM_GREEN};
+        background: {SEM_GREEN_BG};
+        border: 1px solid {SEM_GREEN_BORDER};
+        border-radius: 6px;
+        padding: 6px 12px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+
+    /* ---------- Splitters, Scrollbars, Menus, Tooltips ---------- */
+    QSplitter::handle {{
+        background: {BORDER_HAIRLINE};
+    }}
+    QSplitter::handle:horizontal {{
+        width: 1px;
+    }}
+    QSplitter::handle:vertical {{
+        height: 1px;
+    }}
+    QSplitter#videoPairSplitter::handle:horizontal,
+    QSplitter#videoStackSplitter::handle:vertical {{
+        background: transparent;
+    }}
+
+    QScrollBar:vertical {{
+        background: transparent;
+        width: 8px;
+        margin: 2px 1px 2px 1px;
+    }}
+    QScrollBar::handle:vertical {{
+        background: #2C313E;
+        border-radius: 4px;
+        min-height: 28px;
+    }}
+    QScrollBar::handle:vertical:hover {{
+        background: #42495C;
+    }}
+    QScrollBar:horizontal {{
+        background: transparent;
+        height: 8px;
+        margin: 1px 2px 1px 2px;
+    }}
+    QScrollBar::handle:horizontal {{
+        background: #2C313E;
+        border-radius: 4px;
+        min-width: 28px;
+    }}
+    QScrollBar::handle:horizontal:hover {{
+        background: #42495C;
+    }}
+    QScrollBar::add-line, QScrollBar::sub-line,
+    QScrollBar::add-page, QScrollBar::sub-page {{
+        background: transparent;
+        width: 0px;
+        height: 0px;
+    }}
+
+    QToolTip {{
+        background: {BG_ELEVATED};
+        color: {TEXT_PRIMARY};
+        border: 1px solid {BORDER_STRONG};
+        border-radius: 6px;
+        padding: 6px 9px;
+        font-size: 12px;
+    }}
+    QMenu {{
+        background: {BG_ELEVATED};
+        color: {TEXT_PRIMARY};
+        border: 1px solid {BORDER_STRONG};
+        border-radius: 8px;
+        padding: 5px;
+    }}
+    QMenu::item {{
+        padding: 6px 16px;
+        border-radius: 5px;
+        font-size: 12px;
+    }}
+    QMenu::item:selected {{
+        background: {ACCENT_BLUE};
+        color: #FFFFFF;
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background: {BORDER_HAIRLINE};
+        margin: 4px 8px;
+    }}
+    QTreeWidget:focus, QPushButton:focus, QCheckBox:focus,
+    QSlider:focus, QComboBox:focus, QLineEdit:focus {{
+        outline: none;
+    }}
+    """

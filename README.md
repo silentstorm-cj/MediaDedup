@@ -38,8 +38,15 @@ media_dedup/
 │   ├── video_ocr.py        # 视频 OCR 识别层：关键帧提取 + OCR + 文本相似度
 │   ├── video_fingerprint.py# 【已停用】旧的 16 帧 pHash 方案，仅留作参考
 │   └── deduplicator.py     # 重复比对逻辑层：图片 MD5 / 视频段级分组
-└── ui/                     # 界面层
-    ├── main_window.py      # 主窗口（操作/统计/树/预览/日志/批处理）
+├── assets/                 # 静态资源
+│   ├── MediaDedup.icns     # macOS 多分辨率应用图标
+│   └── MediaDedup_icon.png # 1024×1024 图标原图
+└── ui/                     # 界面层（暗房专业审片台）
+    ├── main_window.py      # 主窗口（顶栏/参数微条/统计带/分组树/多路同步审片台/批处理）
+    ├── theme.py            # 校准中性深色色阶、语义色与全局 QSS 样式表
+    ├── icons.py            # 2× Retina 矢量图标工厂与高分指示器资源生成
+    ├── delegates.py        # 分组树自定义绘制器（类型胶囊、保留徽章、路径中间省略）
+    ├── widgets.py          # 空态引导、内联横条、深色删除预演确认面板
     ├── worker.py           # 后台工作线程（信号驱动，不阻塞 UI）
     └── exporter.py         # 清单导出（Excel / TXT）
 ```

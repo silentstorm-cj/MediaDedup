@@ -1,11 +1,13 @@
-"""界面层：PyQt5 主窗口。
+"""界面层：MediaDedup 深色专业审片台主窗口（PyQt5）。
 
-布局：
-    顶部  操作区   —— 文件夹选择、开始/停止/清空、相似度滑块、过滤大小输入
-    中部  统计区   —— 总数 / 完全重复 / 相似视频 / 可释放空间
-    主体  左右分栏 —— 左：重复分组树形列表；右上：预览区；右下：日志窗口
-    底部  批处理区 —— 导出、选中副本、批量删除、打开所在文件夹、进度条
+布局结构（无边框分层、1px 校准分割线，杜绝套盒感）：
+    顶部主工具栏 —— 品牌标识、一体化路径命令栏、主扫描控制
+    参数微条     —— 同源占比滑块、最小体积过滤、GPU 硬解与字幕 OCR 开关、解码通道徽标
+    主体分栏     —— 左：内联统计带 + 筛选搜索 + 非重复反馈条 + 自定义绘制分组树/空态
+                    右：深色审片台（大图/多路同步视频对照 + 匹配区间时间轴 + 元数据检视 / 运行日志）
+    底部操作栏   —— 保留策略、选中副本、移入废纸篓、访达定位、导出清单、实时进度状态
 """
+from __future__ import annotations
 
 import os
 import re
@@ -13,31 +15,44 @@ import sqlite3
 import subprocess
 import sys
 
-from PyQt5.QtCore import Qt, QSize, QSettings, QTimer
-from PyQt5.QtGui import QPixmap, QColor, QFont, QPainter, QImage, QKeySequence
+from PyQt5.QtCore import QRectF, QSize, Qt, QSettings, QTimer
+from PyQt5.QtGui import (
+    QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
+)
 from PyQt5.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QPushButton, QLabel, QLineEdit, QSlider, QTreeWidget, QTreeWidgetItem,
-    QTextEdit, QProgressBar, QFileDialog, QMessageBox, QSplitter,
-    QHeaderView, QFrame, QCheckBox, QStackedWidget, QMenu, QComboBox,
-    QDialog, QShortcut, QTabWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
+    QMessageBox, QProgressBar, QPushButton, QShortcut, QSizePolicy, QSlider,
+    QSplitter, QStackedWidget, QTabWidget, QTextEdit, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from core.scanner import format_size
+from core.deduplicator import (
+    DuplicateGroup, LABELS, POLICY_MANUAL, RETAIN_POLICIES, TAG_IMAGE_EXACT,
+    TAG_IMAGE_SIMILAR, TAG_VIDEO_CONTAINED, TAG_VIDEO_EXACT, TAG_VIDEO_MERGE,
+    TAG_VIDEO_OCR, TAG_VIDEO_REVIEW, TAG_VIDEO_SAME, TAG_VIDEO_SEGMENT,
+    keep_reason, keep_strategy_index,
+)
 from core.feedback import canonical_pair, get_ignored_pairs
 from core.group_feedback import split_group_by_ignored_pairs
-from core.deduplicator import (
-    TAG_IMAGE_EXACT, TAG_IMAGE_SIMILAR, TAG_VIDEO_EXACT, TAG_VIDEO_SAME,
-    TAG_VIDEO_CONTAINED, TAG_VIDEO_SEGMENT, TAG_VIDEO_OCR, TAG_VIDEO_REVIEW,
-    TAG_VIDEO_MERGE, RETAIN_POLICIES, POLICY_MANUAL,
-    keep_strategy_index, keep_reason, DuplicateGroup, LABELS,
-)
-from ui.worker import ScanWorker
-from ui.widgets import EmptyState, DeleteConfirmDialog
+from core.scanner import format_size
 from ui import exporter
+from ui.delegates import DuplicateTreeDelegate
+from ui.icons import (
+    ensure_qss_indicator_assets, make_brand_pixmap, make_icon,
+    make_icon_pixmap,
+)
+from ui.theme import (
+    LOG_COLORS, SEM_AMBER, SEM_CYAN, SEM_GREEN, SEM_ROSE, TAG_COLORS,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, build_stylesheet,
+)
+from ui.widgets import DeleteConfirmDialog, EmptyState
+from ui.worker import ScanWorker
+
 
 class MatchTimeline(QSlider):
-    """媒体时间轴：显示当前播放位置以及指纹确认的共享区间。"""
+    """审片时间轴：精准标出当前播放进度与指纹确认的共享匹配区间。"""
+
     def __init__(self, parent=None):
         super().__init__(Qt.Horizontal, parent)
         self.range_start = None
@@ -55,54 +70,52 @@ class MatchTimeline(QSlider):
         if not self._duration or self.range_start is None or self.range_end is None:
             return
         painter = QPainter(self)
-        groove = self.rect().adjusted(8, 0, -8, 0)
-        y = groove.center().y()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        groove = self.rect().adjusted(6, 0, -6, 0)
+        cy = groove.center().y()
         width = max(1, groove.width())
-        x0 = groove.left() + int(width * max(0, min(1, self.range_start / self._duration)))
-        x1 = groove.left() + int(width * max(0, min(1, self.range_end / self._duration)))
+        f0 = max(0.0, min(1.0, self.range_start / self._duration))
+        f1 = max(0.0, min(1.0, self.range_end / self._duration))
+        x0 = groove.left() + width * f0
+        x1 = groove.left() + width * f1
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(46, 200, 128, 150))
-        painter.drawRoundedRect(x0, y - 3, max(3, x1 - x0), 6, 3, 3)
+        painter.setBrush(QColor(52, 211, 153, 185))
+        painter.drawRoundedRect(QRectF(x0, cy - 2.5, max(4.0, x1 - x0), 5.0), 2.5, 2.5)
+        # Re-paint the playhead thumb cleanly on top of the emerald match bar
+        span = max(1, self.maximum() - self.minimum())
+        pos_frac = max(0.0, min(1.0, (self.value() - self.minimum()) / span))
+        hx = groove.left() + width * pos_frac
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.setPen(QColor("#2563EB"))
+        from PyQt5.QtGui import QPen
+        painter.setPen(QPen(QColor("#2563EB"), 2.0))
+        painter.drawEllipse(QRectF(hx - 6.0, cy - 6.0, 12.0, 12.0))
         painter.end()
 
 
-# 分组标签对应的颜色（用于树节点着色，视觉区分重复类型）
-# 取自 PPT「深蓝+科技蓝」配色体系，并针对深色背景提亮以保证对比度
-TAG_COLORS = {
-    TAG_IMAGE_EXACT: QColor("#2ECC71"),      # 绿：完全相同图片
-    TAG_IMAGE_SIMILAR: QColor("#9B8FD9"),    # 淡紫：相似图片（不可删，仅提示）
-    TAG_VIDEO_EXACT: QColor("#5DAEF8"),      # 蓝：完全重复视频（字节相同）
-    TAG_VIDEO_SAME: QColor("#00BCD4"),       # 青：同一内容视频（两侧无独有内容）
-    TAG_VIDEO_CONTAINED: QColor("#E67E22"),   # 深橙：短视频被长片包含（不可删）
-    TAG_VIDEO_SEGMENT: QColor("#FF9F43"),    # 橙：含相同片段（不可删除）
-    TAG_VIDEO_OCR: QColor("#B39DDB"),        # 紫：文字相似（不可删除）
-    TAG_VIDEO_REVIEW: QColor("#F3C969"),     # 金：视觉匹配歧义，需人工复核
-    TAG_VIDEO_MERGE: QColor("#56C7A5"),      # 绿青：中段重合，建议合并剪辑
-}
-
-# 日志级别颜色
-LOG_COLORS = {
-    "info": "#B8C7D9",
-    "warn": "#FFB700",
-    "error": "#FFA69B",
-    "ocr": "#7DC5FF",
-}
+def _v_divider():
+    line = QFrame()
+    line.setObjectName("ribbonDivider")
+    line.setFixedWidth(1)
+    line.setFixedHeight(16)
+    return line
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("本地媒体查重工具  —  图片/视频 离线去重")
-        self.setMinimumSize(1024, 720)
-        self.resize(1280, 820)
+        self.setWindowTitle("MediaDedup — 本地媒体查重工具")
+        self.setWindowIcon(QIcon(make_brand_pixmap(64)))
+        self.setMinimumSize(1024, 700)
+        self.resize(1320, 840)
+        self.setAcceptDrops(True)
 
-        self.worker = None          # 后台线程
+        self.worker = None
         self._preview_source_pixmap = QPixmap()
         self._ocr_log_count = 0
-        self.result = None          # 最近一次 DedupResult
-        self._unfiltered_groups = [] # 已过滤结果显示组
-        self._all_detected_groups = [] # 完整原始组，支持反馈标记后撤销恢复
-        # 记录 QTreeWidgetItem -> MediaFile 的映射，便于预览 / 删除
+        self.result = None
+        self._unfiltered_groups = []
+        self._all_detected_groups = []
         self._item_media = {}
 
         self._build_ui()
@@ -110,31 +123,53 @@ class MainWindow(QMainWindow):
         self._update_decode_label()
         self.hw_check.toggled.connect(lambda _checked=False: self._update_decode_label())
 
-        # 记住上次扫描的根目录与高级开关：素材库是长期积累的，重开应用不必重新配置
+        # 记住上次扫描的根目录与高级开关
         self.settings = QSettings("local", "MediaDedup")
         last_root = self.settings.value("last_root", "", type=str)
         if last_root and os.path.isdir(last_root) and not self.path_edit.text():
             self.path_edit.setText(last_root)
-            self.append_log(f"已载入上次的扫描目录：{last_root}（指纹与比对结果会从索引复用）",
-                            "info")
+            self.append_log(
+                f"已载入上次扫描目录：{last_root}（指纹与比对结果会从索引复用）",
+                "info")
         self.ocr_check.setChecked(self.settings.value("enable_ocr", False, type=bool))
-        # 初始空态：区分「还没扫描」与「扫完没重复」，避免首屏一张大空表
+
+        # 初始空态
         self.empty_state.configure(
             "尚未开始扫描",
-            "选择素材文件夹后点击「开始扫描」（Ctrl+R），重复分组会按类型着色展示在这里。",
+            "选择或拖入素材文件夹后点击「开始扫描」（Ctrl+R），重复与相似分组将在此清晰呈现。",
             primary="开始扫描", kind="info")
         self.result_stack.setCurrentWidget(self.empty_state)
 
+    # ================= 拖拽目录支持 =================
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile() and os.path.isdir(url.toLocalFile()):
+                    event.acceptProposedAction()
+                    return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                local = url.toLocalFile()
+                if os.path.isdir(local):
+                    self.path_edit.setText(local)
+                    self.append_log(f"已拖入扫描目录：{local}", "info")
+                    event.acceptProposedAction()
+                    return
+        super().dropEvent(event)
+
     def _update_decode_label(self):
-        """在操作区右侧提示当前视频解码通道（软解 / GPU 硬解 / OpenCV 回退）。"""
+        """在参数微条右侧提示当前视频解码通道。"""
         try:
             from core.videopipe import available, toolbox_supported
             if not available():
-                txt = "解码通道：OpenCV 软解"
+                txt = "OpenCV 软解"
             elif self.hw_check.isChecked() and toolbox_supported():
-                txt = "解码通道：GPU 硬解 (VideoToolbox)"
+                txt = "VideoToolbox GPU 硬解"
             else:
-                txt = "解码通道：ffmpeg 多线程软解"
+                txt = "ffmpeg 多线程软解"
         except Exception:
             txt = ""
         self.decode_label.setText(txt)
@@ -145,65 +180,120 @@ class MainWindow(QMainWindow):
         central.setObjectName("centralRoot")
         self.setCentralWidget(central)
         root_layout = QVBoxLayout(central)
-        root_layout.setContentsMargins(16, 12, 16, 12)
-        root_layout.setSpacing(10)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
 
         root_layout.addWidget(self._build_operation_area())
-        root_layout.addWidget(self._build_stats_area())
+        root_layout.addWidget(self._build_param_ribbon())
         root_layout.addWidget(self._build_main_splitter(), stretch=1)
         root_layout.addWidget(self._build_bottom_area())
 
     def _build_operation_area(self):
-        """操作区：路径、主操作与高级参数，按任务顺序排列。"""
-        box = QFrame()
-        box.setObjectName("commandPanel")
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(8)
+        """顶栏（54px）：品牌标识、一体化路径命令栏、主扫描控制。"""
+        header = QFrame()
+        header.setObjectName("topHeader")
+        header.setFixedHeight(56)
+        layout = QHBoxLayout(header)
+        layout.setContentsMargins(16, 8, 16, 8)
+        layout.setSpacing(12)
 
-        path_row = QHBoxLayout()
-        path_row.setSpacing(8)
-        path_label = QLabel("根目录")
-        path_label.setObjectName("fieldLabel")
+        # ---- Brand Identity ----
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(8)
+        logo = QLabel()
+        logo.setPixmap(make_brand_pixmap(28))
+        logo.setFixedSize(28, 28)
+        brand_title = QLabel("MediaDedup")
+        brand_title.setObjectName("brandTitle")
+        brand_tag = QLabel("离线")
+        brand_tag.setObjectName("brandSubtitle")
+        brand_row.addWidget(logo)
+        brand_row.addWidget(brand_title)
+        brand_row.addWidget(brand_tag)
+        layout.addLayout(brand_row)
+
+        layout.addSpacing(4)
+
+        # ---- Unified Path Command Pill ----
+        path_pill = QFrame()
+        path_pill.setObjectName("pathPill")
+        path_pill.setFixedHeight(36)
+        pill_lay = QHBoxLayout(path_pill)
+        pill_lay.setContentsMargins(10, 0, 0, 0)
+        pill_lay.setSpacing(6)
+
+        folder_ico = QLabel()
+        folder_ico.setPixmap(make_icon_pixmap("folder", TEXT_MUTED, 15))
+        folder_ico.setFixedSize(16, 16)
         self.path_edit = QLineEdit()
+        self.path_edit.setObjectName("pathInput")
         self.path_edit.setAccessibleName("扫描根目录")
-        self.path_edit.setPlaceholderText("选择或粘贴要扫描的文件夹…")
-        btn_choose = QPushButton("选择文件夹…")
-        btn_choose.setObjectName("ghostBtn")
+        self.path_edit.setPlaceholderText("拖入、粘贴或选择要查重的媒体文件夹…")
+        btn_choose = QPushButton("选择目录…")
+        btn_choose.setObjectName("pathPickBtn")
+        btn_choose.setFixedHeight(34)
         btn_choose.clicked.connect(self.on_choose_folder)
-        path_row.addWidget(path_label)
-        path_row.addWidget(self.path_edit, 1)
-        path_row.addWidget(btn_choose)
-        layout.addLayout(path_row)
 
-        action_row = QHBoxLayout()
-        action_row.setSpacing(8)
+        pill_lay.addWidget(folder_ico)
+        pill_lay.addWidget(self.path_edit, 1)
+        pill_lay.addWidget(btn_choose)
+        layout.addWidget(path_pill, 1)
+
+        # ---- Primary Actions ----
         self.btn_start = QPushButton("开始扫描")
         self.btn_start.setObjectName("primaryBtn")
+        self.btn_start.setIcon(make_icon("scan", "#FFFFFF", 14))
+        self.btn_start.setIconSize(QSize(14, 14))
+        self.btn_start.setFixedHeight(34)
+        self.btn_start.setMinimumWidth(108)
         self.btn_start.setToolTip("开始扫描（Ctrl+R）")
         self.btn_start.setDefault(True)
         self.btn_start.clicked.connect(self.on_start)
-        self.btn_stop = QPushButton("停止扫描")
+
+        self.btn_stop = QPushButton("停止")
         self.btn_stop.setObjectName("dangerBtn")
-        self.btn_stop.setToolTip("请求停止当前扫描（Esc）")
+        self.btn_stop.setIcon(make_icon("stop", SEM_ROSE, 12))
+        self.btn_stop.setIconSize(QSize(12, 12))
+        self.btn_stop.setFixedHeight(34)
+        self.btn_stop.setToolTip("停止当前扫描（Esc）")
         self.btn_stop.clicked.connect(self.on_stop)
         self.btn_stop.setEnabled(False)
-        self.btn_clear = QPushButton("清空列表")
-        self.btn_clear.setObjectName("ghostBtn")
-        self.btn_clear.clicked.connect(self.on_clear)
-        action_row.addWidget(self.btn_start)
-        action_row.addWidget(self.btn_stop)
-        action_row.addWidget(self.btn_clear)
-        action_row.addSpacing(10)
 
-        self.sim_label = QLabel("同源占比  0.80")
+        self.btn_clear = QPushButton("清空")
+        self.btn_clear.setObjectName("ghostBtn")
+        self.btn_clear.setIcon(make_icon("clear", TEXT_SECONDARY, 12))
+        self.btn_clear.setIconSize(QSize(12, 12))
+        self.btn_clear.setFixedHeight(34)
+        self.btn_clear.setToolTip("清空当前结果列表与预览")
+        self.btn_clear.clicked.connect(self.on_clear)
+
+        layout.addWidget(self.btn_start)
+        layout.addWidget(self.btn_stop)
+        layout.addWidget(self.btn_clear)
+
+        # 独立快捷键，按钮文案动态变更时不失效
+        self._sc_start = QShortcut(QKeySequence("Ctrl+R"), self, self.on_start)
+        self._sc_stop = QShortcut(QKeySequence("Esc"), self, self.on_stop)
+        return header
+
+    def _build_param_ribbon(self):
+        """紧凑参数微条（38px）：阈值、过滤体积、GPU/OCR 开关与解码通道。"""
+        ribbon = QFrame()
+        ribbon.setObjectName("paramRibbon")
+        ribbon.setFixedHeight(38)
+        lay = QHBoxLayout(ribbon)
+        lay.setContentsMargins(16, 0, 16, 0)
+        lay.setSpacing(10)
+
+        self.sim_label = QLabel("同源占比")
         self.sim_label.setObjectName("fieldLabel")
-        self.sim_label.setMinimumWidth(116)
+        self.sim_value_label = QLabel("0.80")
+        self.sim_value_label.setObjectName("monoValue")
+        self.sim_value_label.setFixedWidth(34)
         self.sim_slider = QSlider(Qt.Horizontal)
         self.sim_slider.setRange(50, 100)
         self.sim_slider.setValue(80)
-        self.sim_slider.setMinimumWidth(150)
-        self.sim_slider.setMaximumWidth(240)
+        self.sim_slider.setFixedWidth(132)
         self.sim_slider.setAccessibleName("视频同源占比阈值")
         self.sim_slider.setToolTip(
             "视频「同源占比」阈值 = 共享时长 / 较短视频时长。\n"
@@ -213,66 +303,63 @@ class MainWindow(QMainWindow):
             "低于该值但共享时长够长→判定「含相同片段」（不可删）。\n"
             "调低可以把只重合一部分的视频也算作同一内容（误报会增多）。")
         self.sim_slider.valueChanged.connect(self._on_sim_changed)
-        action_row.addWidget(self.sim_label)
-        action_row.addWidget(self.sim_slider, 1)
-        action_row.addSpacing(10)
+
+        lay.addWidget(self.sim_label)
+        lay.addWidget(self.sim_value_label)
+        lay.addWidget(self.sim_slider)
+        lay.addWidget(_v_divider())
 
         min_label = QLabel("忽略小于")
         min_label.setObjectName("fieldLabel")
         self.min_size_edit = QLineEdit("0")
-        self.min_size_edit.setMaximumWidth(72)
+        self.min_size_edit.setObjectName("compactInput")
+        self.min_size_edit.setFixedSize(56, 24)
+        self.min_size_edit.setAlignment(Qt.AlignCenter)
         self.min_size_edit.setAccessibleName("忽略小于多少 KB")
         self.min_size_edit.setToolTip("忽略小于该大小（KB）的媒体文件，0 表示不过滤")
         min_unit = QLabel("KB")
         min_unit.setObjectName("fieldLabel")
-        action_row.addWidget(min_label)
-        action_row.addWidget(self.min_size_edit)
-        action_row.addWidget(min_unit)
-        layout.addLayout(action_row)
+        lay.addWidget(min_label)
+        lay.addWidget(self.min_size_edit)
+        lay.addWidget(min_unit)
+        lay.addWidget(_v_divider())
 
-        advanced_row = QHBoxLayout()
-        advanced_row.setSpacing(10)
-        self.hw_check = QCheckBox("视频解码交给 GPU（VideoToolbox）")
+        self.hw_check = QCheckBox("GPU 硬解 (VideoToolbox)")
         self.hw_check.setChecked(False)
         self.hw_check.setToolTip(
-            "开启后视频解码交由 macOS 的 VideoToolbox（GPU / 媒体引擎）完成，\n"
-            "活动监视器里可见 GPU 占用。\n\n"
+            "开启后视频解码交由 macOS 的 VideoToolbox（GPU / 媒体引擎）完成。\n\n"
             "实测（M4 Pro，10 个 60s 1080p 任务）：\n"
-            "· 软解单路 ≈ 86× 实时，硬解单路 ≈ 17× 实时（约 1/5）；\n"
-            "· 10 路全软解 5.6s，8 软 + 2 硬 5.7s，全硬解 15.2s。\n"
-            "即把任务分片给 GPU 在本机只会持平或变慢，不会加速。\n\n"
-            "仅在 8K 素材、多路并发或 CPU 已被占满时开启才可能有收益。")
-        advanced_row.addWidget(self.hw_check)
-        self.ocr_check = QCheckBox("启用视频字幕 OCR 查重")
+            "· 软解单路 ≈ 86× 实时，硬解单路 ≈ 17× 实时；\n"
+            "· 仅在 8K 素材、多路并发或 CPU 已被占满时开启才可能有收益。")
+        lay.addWidget(self.hw_check)
+
+        self.ocr_check = QCheckBox("字幕 OCR 查重")
         self.ocr_check.setChecked(False)
         self.ocr_check.setToolTip(
             "默认关闭以显著提速（跳过每个新视频的额外抽帧与 Apple Vision 冷启动）。\n\n"
             "仅在需要识别「画面完全不同、仅靠硬字幕相同」的视频时勾选开启\n"
             "（视觉查重未命中的视频 ≤ 300 个时生效）。")
-        advanced_row.addWidget(self.ocr_check)
-        advanced_row.addStretch(1)
-        self.decode_label = QLabel("")
-        self.decode_label.setObjectName("decodeLabel")
-        advanced_row.addWidget(self.decode_label)
-        layout.addLayout(advanced_row)
+        lay.addWidget(self.ocr_check)
 
-        # 独立 QShortcut：按钮文案随勾选数变化时不会丢失快捷键。
-        self._sc_start = QShortcut(QKeySequence("Ctrl+R"), self, self.on_start)
-        self._sc_stop = QShortcut(QKeySequence("Esc"), self, self.on_stop)
-        return box
+        lay.addStretch(1)
+        self.decode_label = QLabel("")
+        self.decode_label.setObjectName("decodeBadge")
+        lay.addWidget(self.decode_label)
+        return ribbon
 
     def _build_stats_area(self):
-        """连续统计带：四项核心数据，不额外套卡片容器。"""
+        """内联校准统计带：嵌入左侧结果栏顶部，无多余圆角套盒。"""
         box = QFrame()
         box.setObjectName("statsStrip")
+        box.setFixedHeight(52)
         layout = QHBoxLayout(box)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self.stat_total = self._make_stat_card("总媒体文件", "0", "#69B3F2")
-        self.stat_exact = self._make_stat_card("可删除副本", "0", "#F0B35A")
-        self.stat_similar = self._make_stat_card("相似视频", "0", "#5AC8D8")
-        self.stat_wasted = self._make_stat_card("可释放空间", "0 B", "#56C98A")
+        self.stat_total = self._make_stat_card("总媒体文件", "0", TEXT_PRIMARY)
+        self.stat_exact = self._make_stat_card("可删副本", "0", SEM_AMBER)
+        self.stat_similar = self._make_stat_card("相似视频", "0", SEM_CYAN)
+        self.stat_wasted = self._make_stat_card("可释放空间", "0 B", SEM_GREEN)
 
         cards = (self.stat_total, self.stat_exact, self.stat_similar, self.stat_wasted)
         for i, card in enumerate(cards):
@@ -280,48 +367,52 @@ class MainWindow(QMainWindow):
             layout.addWidget(card["frame"], 1)
         return box
 
-    def _make_stat_card(self, title, value, accent="#2E86C1"):
-        """构造单个统计单元，返回 dict{frame,value_label}。"""
+    def _make_stat_card(self, title, value, accent=TEXT_PRIMARY):
         frame = QFrame()
         frame.setObjectName("statCard")
         v = QVBoxLayout(frame)
-        v.setContentsMargins(16, 8, 16, 8)
-        v.setSpacing(2)
+        v.setContentsMargins(14, 7, 12, 7)
+        v.setSpacing(1)
         t = QLabel(title)
         t.setObjectName("statTitle")
         val = QLabel(value)
         val.setObjectName("statValue")
         val.setStyleSheet(f"color:{accent}; background:transparent; border:none;")
-        f = QFont()
-        f.setPointSize(20)
-        f.setBold(True)
-        val.setFont(f)
         v.addWidget(t)
         v.addWidget(val)
         return {"frame": frame, "value_label": val}
 
     def _build_main_splitter(self):
-        """主体：结果树 + 预览/日志标签页，减少同时争夺注意力的面板。"""
+        """主体左右分栏：左结果决策区 + 右深色审片台。"""
         splitter = QSplitter(Qt.Horizontal)
+        splitter.setHandleWidth(1)
 
+        # ---- Left Pane: Metrics + Filter + Feedback + Duplicate Tree ----
         left = QFrame()
         left.setObjectName("resultPanel")
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(10, 10, 10, 10)
-        left_layout.setSpacing(8)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(0)
 
-        heading_row = QHBoxLayout()
-        heading = QLabel("重复分组")
-        heading.setObjectName("panelTitle")
-        self.result_count_label = QLabel("")
-        self.result_count_label.setObjectName("resultCount")
-        heading_row.addWidget(heading)
-        heading_row.addStretch(1)
-        heading_row.addWidget(self.result_count_label)
-        left_layout.addLayout(heading_row)
+        left_layout.addWidget(self._build_stats_area())
 
-        tool_row = QHBoxLayout()
-        tool_row.setSpacing(6)
+        # Filter & search bar
+        filter_bar = QFrame()
+        filter_bar.setObjectName("filterBar")
+        tool_row = QHBoxLayout(filter_bar)
+        tool_row.setContentsMargins(12, 8, 12, 8)
+        tool_row.setSpacing(8)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setAccessibleName("搜索文件名或路径")
+        self.search_edit.setPlaceholderText("搜索文件名或路径…")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.addAction(
+            make_icon("search", TEXT_MUTED, 14), QLineEdit.LeadingPosition)
+        self.search_edit.setToolTip("仅保留任一成员文件名或路径包含关键字的分组。")
+        self.search_edit.textChanged.connect(
+            lambda _t: self._refresh_result_groups())
+
         self.filter_combo = QComboBox()
         self.filter_combo.setAccessibleName("按重复类型筛选")
         self.filter_combo.setToolTip("按重复类型过滤分组；过滤只影响展示与导出口径，\n不改变判定结果。")
@@ -330,65 +421,84 @@ class MainWindow(QMainWindow):
                      TAG_VIDEO_SAME, TAG_VIDEO_CONTAINED, TAG_VIDEO_SEGMENT,
                      TAG_VIDEO_OCR, TAG_VIDEO_REVIEW, TAG_VIDEO_MERGE):
             self.filter_combo.addItem(LABELS.get(kind, kind), kind)
-        self.filter_combo.setMinimumWidth(120)
+        self.filter_combo.setMinimumWidth(116)
         self.filter_combo.currentIndexChanged.connect(
             lambda _i: self._refresh_result_groups())
-        tool_row.addWidget(self.filter_combo)
-        self.search_edit = QLineEdit()
-        self.search_edit.setAccessibleName("搜索文件名或路径")
-        self.search_edit.setPlaceholderText("搜索文件名 / 路径…")
-        self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setToolTip("仅保留任一成员文件名或路径包含关键字的分组。")
-        self.search_edit.textChanged.connect(
-            lambda _t: self._refresh_result_groups())
-        tool_row.addWidget(self.search_edit, 1)
+
         self.sort_combo = QComboBox()
         self.sort_combo.setAccessibleName("结果排序")
-        self.sort_combo.addItem("默认（类型→可释放）", "default")
+        self.sort_combo.addItem("默认排序", "default")
         self.sort_combo.addItem("可释放空间降序", "wasted")
         self.sort_combo.addItem("组内文件数降序", "count")
         self.sort_combo.addItem("共享时长降序", "shared")
-        self.sort_combo.setMinimumWidth(120)
+        self.sort_combo.setMinimumWidth(104)
         self.sort_combo.currentIndexChanged.connect(
             lambda _i: self._refresh_result_groups())
-        tool_row.addWidget(self.sort_combo)
-        left_layout.addLayout(tool_row)
 
-        feedback_row = QHBoxLayout()
-        feedback_row.setSpacing(6)
+        tool_row.addWidget(self.search_edit, 1)
+        tool_row.addWidget(self.filter_combo)
+        tool_row.addWidget(self.sort_combo)
+        left_layout.addWidget(filter_bar)
+
+        # Feedback & group count micro-bar
+        feedback_bar = QFrame()
+        feedback_bar.setObjectName("feedbackStrip")
+        feedback_bar.setFixedHeight(36)
+        feedback_row = QHBoxLayout(feedback_bar)
+        feedback_row.setContentsMargins(12, 4, 12, 4)
+        feedback_row.setSpacing(8)
+
         self.btn_feedback = QPushButton("标记为非重复")
         self.btn_feedback.setObjectName("ghostBtn")
+        self.btn_feedback.setIcon(make_icon("unlink", TEXT_SECONDARY, 13))
+        self.btn_feedback.setIconSize(QSize(13, 13))
+        self.btn_feedback.setFixedHeight(26)
         self.btn_feedback.setAccessibleName("标记选中文件为非重复")
         self.btn_feedback.setToolTip(
             "选中 2 个及以上文件后点击：2 个直接标记；3 个以上可选两两都不同，\n"
             "或以当前文件为基准，与其余文件都不同。可用 Ctrl/⌘ 或 Shift 多选。")
         self.btn_feedback.clicked.connect(self._on_feedback_button)
+
         self.feedback_hint = QLabel("Ctrl/⌘ 或 Shift 多选文件，再标记它们的关系")
         self.feedback_hint.setObjectName("decodeLabel")
+        self.result_count_label = QLabel("")
+        self.result_count_label.setObjectName("resultCount")
+
         feedback_row.addWidget(self.btn_feedback)
         feedback_row.addWidget(self.feedback_hint, 1)
-        left_layout.addLayout(feedback_row)
+        feedback_row.addWidget(self.result_count_label)
+        left_layout.addWidget(feedback_bar)
 
+        # Duplicate Tree + Empty State
         self.tree = QTreeWidget()
         self.tree.setColumnCount(4)
-        self.tree.setHeaderLabels(["文件 / 分组", "大小", "修改时间", "路径"])
+        self.tree.setHeaderLabels(["文件 / 分组", "大小 / 可释放", "修改时间", "路径 / 建议"])
+        self.tree.setItemDelegate(DuplicateTreeDelegate(self.tree))
+        self.tree.setIndentation(18)
+        self.tree.setUniformRowHeights(False)
+        self.tree.setMouseTracking(True)
+        self.tree.setAnimated(True)
+        self.tree.header().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setMinimumSectionSize(72)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.tree.header().setSectionResizeMode(2, QHeaderView.Fixed)
         self.tree.header().setSectionResizeMode(3, QHeaderView.Interactive)
-        self.tree.setColumnWidth(3, 180)
-        self.tree.setColumnWidth(2, 136)
+        self.tree.setColumnWidth(1, 102)
+        self.tree.setColumnWidth(2, 144)
+        self.tree.setColumnWidth(3, 140)
         self.tree.itemClicked.connect(self.on_item_clicked)
         self.tree.currentItemChanged.connect(self.on_tree_current_changed)
         self.tree.itemDoubleClicked.connect(self.on_item_double_clicked)
         self.tree.itemChanged.connect(self._update_selection_summary)
         self.tree.itemSelectionChanged.connect(self._update_feedback_button)
-        self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_feedback_menu)
         self.tree.setAccessibleName("重复媒体分组与文件列表")
         self.tree.setTabKeyNavigation(False)
+
         self.result_stack = QStackedWidget()
         self.result_stack.addWidget(self.tree)
         self.empty_state = EmptyState()
@@ -396,9 +506,10 @@ class MainWindow(QMainWindow):
         self.empty_state.secondaryClicked.connect(self._reset_filters)
         self.result_stack.addWidget(self.empty_state)
         left_layout.addWidget(self.result_stack, 1)
-        left.setMinimumWidth(460)
+        left.setMinimumWidth(470)
         splitter.addWidget(left)
 
+        # ---- Right Pane: Darkroom Screening Stage & Log Console ----
         self.detail_tabs = QTabWidget()
         self.detail_tabs.setObjectName("detailTabs")
         self.detail_tabs.setDocumentMode(True)
@@ -408,28 +519,39 @@ class MainWindow(QMainWindow):
         preview_box.setObjectName("previewPanel")
         self.preview_box = preview_box
         pv = QVBoxLayout(preview_box)
-        pv.setContentsMargins(10, 10, 10, 10)
-        pv.setSpacing(8)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(0)
+
+        stage_wrap = QWidget()
+        stage_lay = QVBoxLayout(stage_wrap)
+        stage_lay.setContentsMargins(14, 14, 14, 12)
+        stage_lay.setSpacing(10)
+
         self.preview_stack = QStackedWidget()
-        self.preview_image_label = QLabel("选择文件查看预览")
+        self.preview_image_label = QLabel("在左侧选择分组或文件\n图片与多路视频将在此处同步对照")
         self.preview_image_label.setAlignment(Qt.AlignCenter)
-        self.preview_image_label.setMinimumHeight(150)
+        self.preview_image_label.setMinimumHeight(180)
+        self.preview_image_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.preview_image_label.setObjectName("previewArea")
         self.preview_stack.addWidget(self.preview_image_label)
 
         compare_widget = QWidget()
         compare_layout = QVBoxLayout(compare_widget)
         compare_layout.setContentsMargins(0, 0, 0, 0)
+        compare_layout.setSpacing(10)
+
         self.video_pair_splitter = QSplitter(Qt.Horizontal)
         self.video_pair_splitter.setObjectName("videoPairSplitter")
         self.video_pair_splitter.setChildrenCollapsible(False)
-        self.video_pair_splitter.setHandleWidth(9)
+        self.video_pair_splitter.setHandleWidth(10)
         self.video_pair_splitter.setMinimumSize(340, 220)
+
         self.video_stack_splitter = QSplitter(Qt.Vertical)
         self.video_stack_splitter.setObjectName("videoStackSplitter")
         self.video_stack_splitter.setChildrenCollapsible(False)
-        self.video_stack_splitter.setHandleWidth(9)
+        self.video_stack_splitter.setHandleWidth(10)
         self.video_stack_splitter.setMinimumSize(340, 220)
+
         self._vertical_orientation_mode = False
         self._active_video_splitter = self.video_pair_splitter
         self.video_widgets = []
@@ -445,33 +567,53 @@ class MainWindow(QMainWindow):
         self.video_sliders = []
         self.video_play_buttons = []
         self._pending_video_seek = [None] * MAX_COMPARE_PANES
+
         for i in range(MAX_COMPARE_PANES):
-            pane = QWidget()
+            pane = QFrame()
+            pane.setObjectName("videoPaneCard")
             pane_layout = QVBoxLayout(pane)
-            pane_layout.setContentsMargins(3, 3, 3, 3)
+            pane_layout.setContentsMargins(8, 7, 8, 8)
+            pane_layout.setSpacing(6)
+
+            name_row = QHBoxLayout()
+            name_row.setSpacing(6)
+            v_ico = QLabel()
+            v_ico.setPixmap(make_icon_pixmap("video", TEXT_MUTED, 13))
+            v_ico.setFixedSize(14, 14)
             name = QLabel(f"视频 {i + 1}")
             name.setObjectName("videoName")
+            name_row.addWidget(v_ico)
+            name_row.addWidget(name, 1)
+
             video = QLabel("选择视频后点击播放")
             video.setObjectName("videoFrame")
             video.setAlignment(Qt.AlignCenter)
-            video.setMinimumSize(150, 105)
+            video.setMinimumSize(150, 110)
             video.setScaledContents(False)
+
             controls = QHBoxLayout()
-            play = QPushButton("▶")
+            controls.setSpacing(8)
+            play = QPushButton("")
             play.setObjectName("playBtn")
-            play.setFixedSize(32, 30)
+            play.setIcon(make_icon("play", TEXT_PRIMARY, 12))
+            play.setIconSize(QSize(12, 12))
+            play.setFixedSize(30, 30)
+            play.setToolTip("播放 / 暂停")
             play.setAccessibleName(f"播放或暂停视频 {i + 1}")
             slider = MatchTimeline()
             slider.setRange(0, 0)
             time_label = QLabel("00:00 / 00:00")
-            time_label.setMinimumWidth(100)
+            time_label.setMinimumWidth(88)
+            time_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             time_label.setObjectName("videoTime")
             controls.addWidget(play)
             controls.addWidget(slider, 1)
             controls.addWidget(time_label)
-            pane_layout.addWidget(name)
+
+            pane_layout.addLayout(name_row)
             pane_layout.addWidget(video, 1)
             pane_layout.addLayout(controls)
+
             self.video_pair_splitter.addWidget(pane)
             self.video_panes.append(pane)
             self.video_dimensions.append((0, 0))
@@ -486,24 +628,40 @@ class MainWindow(QMainWindow):
             if i >= 2:
                 pane.setVisible(False)
                 name.setVisible(False)
+
         self.video_layout_host = QWidget()
         self.video_layout_host_layout = QVBoxLayout(self.video_layout_host)
         self.video_layout_host_layout.setContentsMargins(0, 0, 0, 0)
         self.video_layout_host_layout.addWidget(self.video_pair_splitter)
         compare_layout.addWidget(self.video_layout_host, 1)
+
         self.match_range_label = QLabel("")
         self.match_range_label.setObjectName("matchRangeLabel")
         self.match_range_label.setWordWrap(True)
+        self.match_range_label.setVisible(False)
         compare_layout.addWidget(self.match_range_label)
+
         self.compare_widget = compare_widget
         self.preview_stack.addWidget(compare_widget)
-        pv.addWidget(self.preview_stack, 1)
-        self.preview_info = QLabel("")
+        stage_lay.addWidget(self.preview_stack, 1)
+        pv.addWidget(stage_wrap, 1)
+
+        # Inspector Metadata Footer
+        inspector = QFrame()
+        inspector.setObjectName("inspectorFooter")
+        inspector.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        inspector.setFixedHeight(64)
+        insp_lay = QVBoxLayout(inspector)
+        insp_lay.setContentsMargins(14, 8, 14, 8)
+        insp_lay.setSpacing(2)
+        self.preview_info = QLabel("提示：单击分组可并排核对匹配区间，单击文件可单独审看，右键可手动指定保留项。")
         self.preview_info.setWordWrap(True)
-        self.preview_info.setMinimumHeight(40)
+        self.preview_info.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         self.preview_info.setObjectName("previewInfo")
-        pv.addWidget(self.preview_info)
-        self.detail_tabs.addTab(preview_box, "媒体预览")
+        insp_lay.addWidget(self.preview_info)
+        pv.addWidget(inspector)
+
+        self.detail_tabs.addTab(preview_box, make_icon("preview", TEXT_SECONDARY, 14), "媒体预览")
 
         log_box = QFrame()
         log_box.setObjectName("logPanel")
@@ -516,7 +674,7 @@ class MainWindow(QMainWindow):
         self.log_view.setAccessibleName("运行日志")
         self.log_view.document().setMaximumBlockCount(2000)
         lv.addWidget(self.log_view)
-        self.detail_tabs.addTab(log_box, "运行日志")
+        self.detail_tabs.addTab(log_box, make_icon("terminal", TEXT_SECONDARY, 14), "运行日志")
 
         self.current_match_ranges = {}
         self.current_group_files = []
@@ -537,25 +695,34 @@ class MainWindow(QMainWindow):
         self._flush_ocr_log_timer.start()
 
         self.detail_tabs.currentChanged.connect(self._on_detail_tab_changed)
+        self.left_pane = left
         splitter.addWidget(self.detail_tabs)
-        self.detail_tabs.setMinimumWidth(420)
+        self.detail_tabs.setMinimumWidth(400)
         splitter.setChildrenCollapsible(False)
-        splitter.setStretchFactor(0, 58)
-        splitter.setStretchFactor(1, 42)
-        splitter.setSizes([744, 536])
+        splitter.setStretchFactor(0, 56)
+        splitter.setStretchFactor(1, 44)
+        splitter.setSizes([740, 580])
+        splitter.splitterMoved.connect(lambda *_: self._adapt_tree_columns())
         return splitter
 
     def _build_bottom_area(self):
-        """批量处理与扫描状态；选中摘要独占一行，小窗口不挤压操作按钮。"""
+        """底部一体化批处理与进度状态栏。"""
         container = QFrame()
         container.setObjectName("actionBar")
         outer = QVBoxLayout(container)
-        outer.setContentsMargins(10, 8, 10, 8)
-        outer.setSpacing(5)
+        outer.setContentsMargins(16, 8, 16, 9)
+        outer.setSpacing(6)
+
+        self.selection_summary = QLabel("")
+        self.selection_summary.setObjectName("selectionSummary")
+        self.selection_summary.setVisible(False)
+        self.selection_summary.setWordWrap(True)
+        outer.addWidget(self.selection_summary)
 
         layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
+
         retain_label = QLabel("保留策略")
         retain_label.setObjectName("fieldLabel")
         self.retain_combo = QComboBox()
@@ -563,41 +730,56 @@ class MainWindow(QMainWindow):
         for pid, label in RETAIN_POLICIES:
             self.retain_combo.addItem(label, pid)
         self.retain_combo.setToolTip(
-            "决定每组保留哪一份：「一键选中副本」勾选其余项，◆ 保留标记与\n"
+            "决定每组保留哪一份：「选中副本」勾选其余项，保留标记与\n"
             "删除确认、审计日志都会记录保留项与依据。选「手动指定」后\n"
             "可在文件行右键 → 设为保留项。")
         self.retain_combo.currentIndexChanged.connect(self.on_retain_policy_changed)
         layout.addWidget(retain_label)
         layout.addWidget(self.retain_combo)
+        layout.addWidget(_v_divider())
 
         self.btn_feedback.setEnabled(False)
 
-        self.btn_export = QPushButton("导出清单")
-        self.btn_export.setObjectName("ghostBtn")
-        self.btn_export.setToolTip("导出为 Excel 或 TXT 文件")
-        self.btn_export.clicked.connect(self.on_export)
         self.btn_select_copies = QPushButton("选中副本")
         self.btn_select_copies.setObjectName("ghostBtn")
+        self.btn_select_copies.setIcon(make_icon("checklist", TEXT_SECONDARY, 14))
+        self.btn_select_copies.setIconSize(QSize(14, 14))
         self.btn_select_copies.setToolTip("按保留策略勾选各组副本；跳过片段关系等不可删分组")
         self.btn_select_copies.clicked.connect(self.on_select_copies)
+
         self.btn_delete = QPushButton("移入废纸篓")
         self.btn_delete.setObjectName("dangerBtn")
+        self.btn_delete.setIcon(make_icon("trash", SEM_ROSE, 14))
+        self.btn_delete.setIconSize(QSize(14, 14))
         self.btn_delete.setToolTip("删除勾选的副本文件，会先弹出预演确认（Ctrl+Shift+D）")
         self.btn_delete.clicked.connect(self.on_batch_delete)
         self._sc_delete = QShortcut(QKeySequence("Ctrl+Shift+D"), self, self.on_batch_delete)
-        self.btn_open_dir = QPushButton("打开所在文件夹")
+
+        self.btn_open_dir = QPushButton("在访达中显示")
         self.btn_open_dir.setObjectName("ghostBtn")
+        self.btn_open_dir.setIcon(make_icon("external", TEXT_SECONDARY, 13))
+        self.btn_open_dir.setIconSize(QSize(13, 13))
         self.btn_open_dir.clicked.connect(self.on_open_dir)
-        for button in (self.btn_export, self.btn_select_copies,
-                       self.btn_delete, self.btn_open_dir):
+
+        self.btn_export = QPushButton("导出清单")
+        self.btn_export.setObjectName("ghostBtn")
+        self.btn_export.setIcon(make_icon("export", TEXT_SECONDARY, 13))
+        self.btn_export.setIconSize(QSize(13, 13))
+        self.btn_export.setToolTip("导出为 Excel 或 TXT 文件")
+        self.btn_export.clicked.connect(self.on_export)
+
+        for button in (self.btn_select_copies, self.btn_delete,
+                       self.btn_open_dir, self.btn_export):
+            button.setFixedHeight(32)
             layout.addWidget(button)
 
+        layout.addSpacing(8)
         status = QWidget()
         status.setObjectName("statusArea")
-        status.setMinimumWidth(250)
+        status.setMinimumWidth(210)
         status_layout = QVBoxLayout(status)
         status_layout.setContentsMargins(0, 0, 0, 0)
-        status_layout.setSpacing(3)
+        status_layout.setSpacing(4)
         status_top = QHBoxLayout()
         status_top.setSpacing(8)
         self.phase_label = QLabel("就绪")
@@ -610,191 +792,38 @@ class MainWindow(QMainWindow):
         self.progress = QProgressBar()
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(5)
+        self.progress.setFixedHeight(4)
         status_layout.addLayout(status_top)
         status_layout.addWidget(self.progress)
         layout.addWidget(status, 1)
         outer.addLayout(layout)
-
-        self.selection_summary = QLabel("")
-        self.selection_summary.setObjectName("selectionSummary")
-        self.selection_summary.setVisible(False)
-        self.selection_summary.setWordWrap(True)
-        outer.addWidget(self.selection_summary)
         return container
 
     def _apply_style(self):
-        """macOS 桌面工具风格：克制的中性色、清晰主次与可读状态。"""
-        self.setStyleSheet("""
-            * {
-                font-family: ".AppleSystemUIFont", "PingFang SC", "Helvetica Neue", Arial;
-                font-size: 13px;
-            }
-            QMainWindow, QWidget#centralRoot { background: #101922; }
-            QWidget { background: transparent; color: #E5EDF5; }
-            QLabel { color: #D6E1EA; background: transparent; }
+        assets = ensure_qss_indicator_assets()
+        qss = build_stylesheet(assets)
+        self.setStyleSheet(qss)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(qss)
 
-            QFrame#commandPanel, QFrame#resultPanel, QFrame#previewPanel,
-            QFrame#logPanel, QFrame#actionBar, QFrame#statsStrip {
-                background: #17232D; border: 1px solid #2A3945; border-radius: 10px;
-            }
-            QFrame#commandPanel { border-color: #354B5A; }
-            QFrame#statsStrip { background: transparent; border: none; }
-            QLabel#fieldLabel { color: #AABCC8; font-size: 12px; }
-            QLabel#decodeLabel { color: #9EB3C1; font-size: 11px; }
-            QLabel#panelTitle { color: #F1F6FA; font-size: 15px; font-weight: 600; }
-            QLabel#resultCount { color: #9EB3C1; font-size: 12px; }
-            QLabel#phaseLabel { color: #DCE7EF; font-weight: 600; }
-            QLabel#scanCount { color: #AFC3D0; font-size: 12px; }
+    def _adapt_tree_columns(self):
+        """在较窄窗口下自动隐藏修改时间列，保证文件名列始终清晰可读。"""
+        if not hasattr(self, "tree"):
+            return
+        w = self.tree.viewport().width()
+        if w <= 0:
+            return
+        hide_mtime = w < 640
+        self.tree.setColumnHidden(2, hide_mtime)
+        if w < 520:
+            self.tree.setColumnWidth(3, 108)
+        else:
+            self.tree.setColumnWidth(3, 140)
 
-            QLineEdit {
-                background: #0E171E; color: #F1F6FA; border: 1px solid #334956;
-                border-radius: 7px; padding: 6px 9px; selection-background-color: #2D7FF9;
-            }
-            QLineEdit:focus { border-color: #5AA9FF; background: #0B131A; }
-            QLineEdit::placeholder { color: #8CA3B2; }
-            QComboBox {
-                background: #101B23; color: #DCE7EF; border: 1px solid #344A58;
-                border-radius: 7px; padding: 5px 8px; min-height: 19px;
-            }
-            QComboBox:hover { border-color: #4B6678; }
-            QComboBox::drop-down { border: none; width: 22px; }
-            QComboBox QAbstractItemView::item { min-height: 26px; }
-            QComboBox::down-arrow {
-                width: 0; height: 0; margin-right: 6px;
-                border-left: 4px solid transparent;
-                border-right: 4px solid transparent;
-                border-top: 5px solid #B8CAD6;
-            }
-            QComboBox QAbstractItemView {
-                background: #182630; color: #E5EDF5; border: 1px solid #405867;
-                selection-background-color: #2B5E91; outline: none;
-            }
-
-            QPushButton {
-                background: #21333F; color: #DCE7EF; border: 1px solid #3A5261;
-                border-radius: 7px; padding: 6px 12px; min-height: 18px;
-                font-weight: 500;
-            }
-            QPushButton:hover { background: #2A4353; border-color: #537184; }
-            QPushButton:pressed { background: #192B36; }
-            QPushButton:disabled { background: #19252D; color: #748996; border-color: #293943; }
-            QPushButton#primaryBtn {
-                background: #1677E8; color: #FFFFFF; border: 1px solid #4B9BFF;
-                padding: 7px 20px; min-width: 116px; font-weight: 600;
-            }
-            QPushButton#primaryBtn:hover { background: #2B87F5; border-color: #74B2FF; }
-            QPushButton#primaryBtn:pressed { background: #0F63C7; }
-            QPushButton#primaryBtn:disabled { background: #253D51; color: #93AABD; border-color: #304C63; }
-            QPushButton#primaryBtn[permanentAction="true"] {
-                background: #C34B40; border-color: #E17A70; color: #FFFFFF;
-            }
-            QPushButton#primaryBtn[permanentAction="true"]:hover { background: #D45A4F; }
-            QPushButton#dangerBtn {
-                background: #3A2422; color: #FFAB9F; border: 1px solid #845047;
-            }
-            QPushButton#dangerBtn:hover { background: #C34B40; color: #FFFFFF; border-color: #E17A70; }
-            QPushButton#dangerBtn:pressed { background: #9D372F; }
-            QPushButton#dangerBtn:disabled { background: transparent; color: #7E6E6A; border-color: #463634; }
-            QPushButton#ghostBtn { background: transparent; color: #C4D7E4; border-color: #3A5261; }
-            QPushButton#ghostBtn:hover { background: #223946; color: #FFFFFF; border-color: #537184; }
-            QPushButton#ghostBtn:pressed { background: #192B36; }
-            QPushButton#ghostBtn:disabled { color: #748996; border-color: #293943; }
-
-            QPushButton#playBtn { padding: 0; min-height: 0; font-size: 12px; }
-            QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: #0E171E; }
-            QSlider::sub-page:horizontal { background: #2789F5; border-radius: 2px; }
-            QSlider::add-page:horizontal { background: #314957; }
-            QSlider::handle:horizontal {
-                width: 15px; height: 15px; margin: -6px 0; border-radius: 8px;
-                background: #FFFFFF; border: 2px solid #1677E8;
-            }
-            QSlider::handle:horizontal:hover { border-color: #62B0FF; }
-            QCheckBox { color: #C6D6E1; spacing: 6px; }
-            QCheckBox#permanentOpt { color: #FFA69B; }
-            QCheckBox::indicator { width: 16px; height: 16px; }
-
-            QProgressBar { border: none; background: #263843; border-radius: 2px; }
-            QProgressBar::chunk { background: #2789F5; border-radius: 2px; }
-            QFrame#statCard {
-                background: #17232D; border: 1px solid #2A3945; border-radius: 8px;
-            }
-            QFrame#statCard[last="true"] { background: #183126; border-color: #365E48; }
-            QLabel#statTitle { color: #A9BDCA; font-size: 12px; }
-            QLabel#statValue { font-weight: 600; }
-
-            QTreeWidget {
-                background: #101B23; color: #DCE7EF; border: 1px solid #2E424F;
-                border-radius: 7px; alternate-background-color: #14212A;
-                selection-background-color: #204E73;
-            }
-            QTreeWidget::item { height: 28px; padding: 2px 4px; border: none; }
-            QTreeWidget::item:hover { background: #1A303E; }
-            QTreeWidget::item:selected { background: #245577; color: #FFFFFF; }
-            QTreeWidget::indicator { width: 16px; height: 16px; }
-            QTreeWidget::branch { background: transparent; }
-            QHeaderView::section {
-                background: #1B2A34; color: #B9CDD9; border: none;
-                border-right: 1px solid #304551; border-bottom: 1px solid #304551;
-                padding: 7px 6px; font-weight: 500;
-            }
-            QHeaderView::section:first { border-top-left-radius: 7px; }
-            QTreeWidget:focus, QPushButton:focus, QCheckBox:focus,
-            QSlider:focus, QComboBox:focus, QLineEdit:focus { outline: none; }
-            QLabel#selectionSummary {
-                color: #9FE0BA; background: #173A2A; border: 1px solid #3C7657;
-                border-radius: 6px; padding: 6px 10px; font-size: 12px;
-            }
-
-            QLabel#previewArea {
-                background: #0B1319; border: 1px dashed #3B5464; border-radius: 7px;
-                color: #A7BDCB; font-size: 13px;
-            }
-            QLabel#previewInfo { color: #AFC2CF; font-size: 11px; padding: 2px; }
-            QLabel#videoFrame {
-                background: #070D12; color: #9EB3C1; border: 1px solid #2C404C;
-                border-radius: 6px; min-height: 120px;
-            }
-            QLabel#videoName {
-                color: #D9E6EE; font-size: 11px; font-weight: 600;
-                background: #20323E; border-radius: 4px; padding: 4px 7px;
-            }
-            QLabel#videoTime { color: #BED1DD; font-size: 11px; }
-            QLabel#matchRangeLabel {
-                color: #A5E3BD; background: #173A2A; border: 1px solid #3C7657;
-                border-radius: 6px; padding: 6px 8px; font-size: 12px;
-            }
-            QSlider#videoTimeline::groove:horizontal { height: 5px; background: #2C404C; border-radius: 2px; }
-            QTextEdit#logView {
-                background: #0D171E; border: 1px solid #2E424F; border-radius: 7px;
-                font-family: Menlo, Monaco, Consolas, "Courier New"; font-size: 12px;
-            }
-            QTabWidget::pane { border: none; background: transparent; }
-            QTabBar::tab {
-                background: transparent; color: #B7CBD8; border: none;
-                border-bottom: 2px solid transparent; padding: 7px 14px; min-width: 76px;
-            }
-            QTabBar::tab:selected { color: #FFFFFF; border-bottom-color: #4DA3FF; }
-            QTabBar::tab:hover:!selected { color: #E5EDF5; background: #1D303C; }
-            QTabBar::tab:focus { border-bottom-color: #74B2FF; }
-            QTabBar::close-button { image: none; }
-
-            QSplitter::handle { background: transparent; }
-            QSplitter::handle:horizontal { width: 8px; }
-            QSplitter::handle:vertical { height: 8px; }
-            QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-            QScrollBar::handle:vertical { background: #3D5666; border-radius: 4px; min-height: 30px; }
-            QScrollBar::handle:vertical:hover { background: #5B788B; }
-            QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-            QScrollBar::handle:horizontal { background: #3D5666; border-radius: 4px; min-width: 30px; }
-            QScrollBar::handle:horizontal:hover { background: #5B788B; }
-            QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
-            QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-            QToolTip { background: #1E303C; color: #E5EDF5; border: 1px solid #4B738C; border-radius: 6px; padding: 5px 8px; }
-            QMenu { background: #182630; color: #DCE7EF; border: 1px solid #405867; padding: 4px; }
-            QMenu::item { padding: 6px 16px; border-radius: 4px; }
-            QMenu::item:selected { background: #2B5E91; color: #FFFFFF; }
-        """)
+    def _set_match_range_text(self, text: str):
+        self.match_range_label.setText(text)
+        self.match_range_label.setVisible(bool(text))
 
     # ================= 事件处理 =================
     def _flush_ocr_log(self):
@@ -803,10 +832,13 @@ class MainWindow(QMainWindow):
             self._ocr_log_count = 0
 
     def _on_detail_tab_changed(self, index):
-        self._layout_timer.start() if self.detail_tabs.widget(index) is self.preview_box else self._layout_timer.stop()
+        if self.detail_tabs.widget(index) is self.preview_box:
+            self._layout_timer.start()
+        else:
+            self._layout_timer.stop()
 
     def _on_sim_changed(self, val):
-        self.sim_label.setText(f"同源占比阈值：{val / 100:.2f}")
+        self.sim_value_label.setText(f"{val / 100:.2f}")
 
     def on_choose_folder(self):
         d = QFileDialog.getExistingDirectory(self, "选择要扫描的根目录")
@@ -823,46 +855,32 @@ class MainWindow(QMainWindow):
             return 0
 
     def _normalize_input_path(self, raw):
-        """规范化用户输入的路径，容错处理常见粘贴情况。
-
-        支持：
-            - 去除首尾空白与成对引号（从 Finder / 终端拖拽时常带）；
-            - 展开用户目录 ~；
-            - 处理从终端复制的 shell 转义路径（如 Mobile\\ Documents、com\\~apple\\~CloudDocs），
-              即把 \\<字符> 还原为 <字符>。
-
-        返回一个尽量可用的绝对路径；若能定位到存在的目录则优先返回它。
-        """
+        """规范化用户输入的路径，容错处理常见粘贴情况。"""
         p = (raw or "").strip()
-        # 去掉粘贴时可能包裹的成对引号
         if len(p) >= 2 and p[0] == p[-1] and p[0] in ("'", '"'):
             p = p[1:-1]
 
         candidates = []
         expanded = os.path.expanduser(p)
         candidates.append(expanded)
-        # 还原 shell 转义：\\<字符> -> <字符>（处理 \\空格、\\~ 等）
         deescaped = os.path.expanduser(re.sub(r"\\(.)", r"\1", p))
         candidates.append(deescaped)
 
         for c in candidates:
             if c and os.path.isdir(c):
                 return c
-        # 都不存在时，返回转义还原版用于报错展示（更接近用户真实意图）
         return deescaped or expanded
 
     def on_start(self):
         raw = self.path_edit.text()
         root = self._normalize_input_path(raw)
-        # 若规范化后与原输入不同，回写输入框，让用户看到实际使用的路径
         if root != raw.strip():
             self.path_edit.setText(root)
         if not root or not os.path.isdir(root):
             QMessageBox.warning(
                 self, "提示",
                 "请输入有效的根目录。\n\n"
-                "提示：若从终端复制路径，请勿包含反斜杠转义（如 Mobile\\ Documents），"
-                "直接粘贴原始路径，或点击“选择文件夹”按钮选取。")
+                "提示：可直接拖入文件夹、粘贴原始路径，或点击「选择目录…」选取。")
             return
 
         if self.worker and self.worker.isRunning():
@@ -904,7 +922,7 @@ class MainWindow(QMainWindow):
         self.feedback_hint.setText("扫描结束后可标记非重复关系")
         self.btn_export.setEnabled(False)
         self.btn_open_dir.setEnabled(False)
-        self.progress.setRange(0, 0)  # 扫描阶段用忙碌动画
+        self.progress.setRange(0, 0)
         self.append_log("=== 开始任务 ===", "info")
         self.detail_tabs.setCurrentWidget(self.preview_box)
         self.phase_label.setText("正在准备…")
@@ -927,17 +945,17 @@ class MainWindow(QMainWindow):
         self._all_detected_groups = []
         self._path_media = {}
         self.selection_summary.setVisible(False)
-        self.btn_delete.setText("移入废纸篓")
+        self._set_delete_selection_state(0)
         for idx in range(len(self.video_caps)):
             self._close_video_capture(idx)
         self.preview_image_label.setPixmap(QPixmap())
         self._preview_source_pixmap = QPixmap()
-        self.preview_image_label.setText("选择文件查看预览")
+        self.preview_image_label.setText("在左侧选择分组或文件\n图片与多路视频将在此处同步对照")
         self.preview_stack.setCurrentWidget(self.preview_image_label)
-        self.match_range_label.setText("")
+        self._set_match_range_text("")
         self.current_group_files = []
         self.current_match_ranges = {}
-        self.preview_info.setText("")
+        self.preview_info.setText("提示：单击分组可并排核对匹配区间，单击文件可单独审看，右键可手动指定保留项。")
         self._update_stats(0, 0, 0, 0)
         self.result_count_label.setText("")
         self.scan_count_label.setText("已扫描：0")
@@ -946,7 +964,7 @@ class MainWindow(QMainWindow):
         self.phase_label.setText("就绪")
         self.empty_state.configure(
             "尚未开始扫描",
-            "选择素材文件夹后点击「开始扫描」，重复分组会按类型着色展示在这里。",
+            "选择或拖入素材文件夹后点击「开始扫描」（Ctrl+R），重复与相似分组将在此清晰呈现。",
             primary="开始扫描", kind="info")
         self.result_stack.setCurrentWidget(self.empty_state)
 
@@ -961,7 +979,6 @@ class MainWindow(QMainWindow):
 
     def on_scan_progress(self, count, desc):
         self.scan_count_label.setText(f"已扫描：{count}")
-        # 扫描阶段进度条为忙碌态，仅在日志区偶尔输出文件信息
         if count % 50 == 0:
             self.append_log(f"已扫描 {count} 个：{desc}", "info")
 
@@ -992,7 +1009,9 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, 100)
             self.progress.setValue(0)
             self.phase_label.setText("已停止" if stopped else "无媒体文件")
-            self.append_log("扫描已停止。" if stopped else "扫描完成，该目录没有媒体文件。", "warn" if stopped else "info")
+            self.append_log(
+                "扫描已停止。" if stopped else "扫描完成，该目录没有媒体文件。",
+                "warn" if stopped else "info")
             if not stopped:
                 self.tree.clear()
                 self._item_media.clear()
@@ -1001,7 +1020,7 @@ class MainWindow(QMainWindow):
                 self.result_count_label.setText("")
                 self.empty_state.configure(
                     "未发现重复",
-                    "该目录没有可报告的重复分组；可调低阈值或换一个目录再试。",
+                    "该目录没有可报告的重复分组；可调低同源占比阈值或切换其他目录再试。",
                     kind="ok")
                 self.result_stack.setCurrentWidget(self.empty_state)
             return
@@ -1009,10 +1028,12 @@ class MainWindow(QMainWindow):
         if getattr(result, "cancelled", False):
             self.progress.setRange(0, 100)
             self.progress.setValue(0)
-            self.phase_label.setText(f"已停止（已扫描 {result.scanned_count or result.total_media} 个）")
+            self.phase_label.setText(
+                f"已停止（已扫描 {result.scanned_count or result.total_media} 个）")
             self.append_log("扫描已停止，未提交本次部分结果。", "warn")
             self.detail_tabs.setCurrentWidget(self.log_box)
             return
+
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         self.phase_label.setText("扫描完成")
@@ -1035,7 +1056,6 @@ class MainWindow(QMainWindow):
             + " ===", "info")
 
     def _reset_filters(self):
-        """清空类型筛选与搜索框（空态卡片「清空筛选」按钮 / 快捷入口）。"""
         self.filter_combo.setCurrentIndex(0)
         self.search_edit.clear()
 
@@ -1054,17 +1074,14 @@ class MainWindow(QMainWindow):
 
     # ================= 结果展示 =================
     def retain_policy(self):
-        """当前选中的保留策略 id（quality/oldest/newest/shortest/manual）。"""
         data = self.retain_combo.currentData() if hasattr(self, "retain_combo") else None
         return data or "quality"
 
     def on_retain_policy_changed(self, _index):
-        """切换保留策略后重算各组 ◆ 保留标记与 tooltip。"""
         if getattr(self, "result", None):
             self._populate_tree(self.result)
 
     def _set_manual_keep(self, group, path):
-        """手动保留策略下，把用户指定的文件标为该组唯一保留项。"""
         if group is None or not path:
             return
         group.manual_keep = path
@@ -1073,13 +1090,12 @@ class MainWindow(QMainWindow):
         self.append_log(f"已手动指定保留：{os.path.basename(path)}", "info")
 
     def _populate_tree(self, result):
-        """将分组结果填充到树形控件。"""
+        """将分组结果填充到树形控件（底层文本与 UserRole 契约与测试保持一致）。"""
         self.tree.clear()
         self._item_media.clear()
 
         policy = self.retain_policy()
         for gi, g in enumerate(result.groups, 1):
-            # 保留下标先按策略算好；◆ 标记、tooltip、一键勾选都统一用它。
             keep_idx, keep_reason_text = 0, ""
             if g.deletable:
                 keep_idx = keep_strategy_index(g.files, policy)
@@ -1088,13 +1104,11 @@ class MainWindow(QMainWindow):
                     if g.manual_keep in paths:
                         keep_idx = paths.index(g.manual_keep)
                 keep_reason_text = keep_reason(g.files, keep_idx, policy)
+
             if g.deletable:
                 head = f"{gi}. [{g.label}] {len(g.files)} 个"
-                # 大小列在分组行显示"可释放空间"，与下方文件行的大小区分开
                 cols = [head, format_size(g.wasted_bytes), "", ""]
-                tip = ""
             else:
-                # 片段、包含、重剪建议、歧义待复核等都不允许自动删除。
                 manual_kinds = (TAG_VIDEO_MERGE, TAG_VIDEO_REVIEW, TAG_VIDEO_CONTAINED)
                 suffix = "（勿删）" if g.kind not in manual_kinds else "（人工处理）"
                 head = f"{gi}. [{g.label}] {len(g.files)} 个{suffix}"
@@ -1102,7 +1116,7 @@ class MainWindow(QMainWindow):
                 if g.confidence < 0.999:
                     advice = f"置信提示 {g.confidence:.0%} · " + advice
                 cols = [head, "—", "", advice]
-                tip = advice
+
             top = QTreeWidgetItem(cols)
             color = TAG_COLORS.get(g.kind)
             if color:
@@ -1126,17 +1140,16 @@ class MainWindow(QMainWindow):
             top.setData(0, Qt.UserRole + 9, g.advice)
             top.setData(0, Qt.UserRole + 10, g.confidence)
             top.setData(0, Qt.UserRole + 11, g.warning)
-            top.setData(0, Qt.UserRole + 12, g.manual_keep)   # 手动保留路径（策略=manual 时生效）
-            top.setData(0, Qt.UserRole + 13, keep_idx)         # 当前策略下的保留下标
-            top.setData(0, Qt.UserRole + 14, keep_reason_text) # 保留依据（tooltip 原文）
-            top.setData(0, Qt.UserRole + 15, g)                # 组对象引用（供右键手动保留）
+            top.setData(0, Qt.UserRole + 12, g.manual_keep)
+            top.setData(0, Qt.UserRole + 13, keep_idx)
+            top.setData(0, Qt.UserRole + 14, keep_reason_text)
+            top.setData(0, Qt.UserRole + 15, g)
             self.tree.addTopLevelItem(top)
 
             for i, media in enumerate(g.files):
                 child = QTreeWidgetItem([
                     media.name, media.size_str, media.mtime_str, media.path,
                 ])
-                # 明确标记当前策略的保留项；其他项可勾选后移入废纸篓。
                 if g.deletable and i == keep_idx:
                     child.setText(0, f"◆ 保留 · {media.name}")
                     child.setToolTip(0, keep_reason_text or
@@ -1145,17 +1158,15 @@ class MainWindow(QMainWindow):
                     child.setFlags(child.flags() | Qt.ItemIsUserCheckable)
                     child.setCheckState(0, Qt.Unchecked)
                 else:
-                    child.setForeground(1, QColor("#8CA3BC"))
+                    child.setForeground(1, QColor(TEXT_MUTED))
                 self._item_media[id(child)] = media
-                # 用属性保存 media 引用（id 映射兜底）
                 child.setData(0, Qt.UserRole, media.path)
-                child.setData(0, Qt.UserRole + 1, i)  # 组内序号
+                child.setData(0, Qt.UserRole + 1, i)
                 child.setData(0, Qt.UserRole + 8, media.media_type)
                 top.addChild(child)
 
             top.setExpanded(True)
 
-        # 存一份 path->media 映射，供预览 / 删除使用
         self._path_media = {}
         for g in result.groups:
             for m in g.files:
@@ -1164,24 +1175,22 @@ class MainWindow(QMainWindow):
         visible_files = sum(len(g.files) for g in result.groups)
         total_groups = len(getattr(self, "_all_detected_groups", []) or result.groups)
         self.result_count_label.setText(
-            f"{visible_files} 个文件 · {len(result.groups)} / {total_groups} 组"
+            f"{visible_files} 文件 · {len(result.groups)}/{total_groups} 组"
             if total_groups > len(result.groups) else
-            f"{visible_files} 个文件 · {len(result.groups)} 组")
+            f"{visible_files} 文件 · {len(result.groups)} 组")
 
-        # 树/空态卡片切换：有分组看树；被过滤光提示调整；扫完为空报捷。
         if result.groups:
             self.result_stack.setCurrentWidget(self.tree)
         elif getattr(self, "_all_detected_groups", None):
             self.empty_state.configure(
                 "没有匹配的分组",
-                "当前筛选或搜索条件下没有分组；清空筛选可看回全部结果。",
+                "当前筛选或搜索条件下没有命中分组；清空筛选即可查看全部结果。",
                 secondary="清空筛选", kind="warn")
             self.result_stack.setCurrentWidget(self.empty_state)
         else:
             self.empty_state.configure(
                 "未发现重复",
-                f"本次扫描 {result.total_media or 0} 个媒体文件，"
-                "没有可报告的重复分组。",
+                f"本次扫描 {result.total_media or 0} 个媒体文件，未检测到重复分组。",
                 secondary="清空结果", kind="ok")
             self.result_stack.setCurrentWidget(self.empty_state)
 
@@ -1198,7 +1207,6 @@ class MainWindow(QMainWindow):
             clicked.setSelected(True)
         items = self._selected_feedback_items()
         menu = QMenu(self)
-        # 手动保留：可删除组的文件行右键可直接指定该组保留哪一份。
         if clicked is not None and clicked.parent() is not None:
             top = clicked.parent()
             if top.data(0, Qt.UserRole + 3):
@@ -1211,7 +1219,8 @@ class MainWindow(QMainWindow):
         if len(items) == 2:
             ignored = self._pair_is_ignored(items[0].data(0, Qt.UserRole),
                                             items[1].data(0, Qt.UserRole))
-            action = menu.addAction("撤销‘非重复’标记" if ignored else "标记为非重复（以后不再提示这对）")
+            action = menu.addAction(
+                "撤销「非重复」标记" if ignored else "标记为非重复（以后不再提示这对）")
             action.triggered.connect(
                 lambda: self._toggle_pair_feedback(items[0].data(0, Qt.UserRole),
                                                    items[1].data(0, Qt.UserRole)))
@@ -1222,8 +1231,9 @@ class MainWindow(QMainWindow):
             path = items[0].data(0, Qt.UserRole)
             for other in self._pair_feedback_neighbors(path):
                 action = menu.addAction(f"撤销与 {os.path.basename(other)} 的非重复标记")
-                action.triggered.connect(lambda _checked=False, a=path, b=other:
-                                         self._toggle_pair_feedback(a, b))
+                action.triggered.connect(
+                    lambda _checked=False, a=path, b=other:
+                    self._toggle_pair_feedback(a, b))
         if menu.actions():
             menu.exec_(self.tree.viewport().mapToGlobal(pos))
 
@@ -1233,7 +1243,6 @@ class MainWindow(QMainWindow):
 
     def _update_feedback_button(self, *_args):
         count = len(self._selected_feedback_items())
-        # 开始扫描时树已清空，无需再依赖线程状态，避免结束信号早于线程退出导致按钮一直禁用。
         self.btn_feedback.setEnabled(count >= 2)
         if count >= 2:
             hint = (f"已选 {count} 个文件 · 将记录 1 对非重复关系" if count == 2 else
@@ -1250,8 +1259,9 @@ class MainWindow(QMainWindow):
         if len(items) == 2:
             self._mark_selected_not_duplicate(items)
             return
-        names = "\n".join(f"{i + 1}. {os.path.basename(it.data(0, Qt.UserRole))}"
-                           for i, it in enumerate(items))
+        names = "\n".join(
+            f"{i + 1}. {os.path.basename(it.data(0, Qt.UserRole))}"
+            for i, it in enumerate(items))
         message = QMessageBox(self)
         message.setWindowTitle("标记非重复关系")
         message.setIcon(QMessageBox.Question)
@@ -1290,7 +1300,7 @@ class MainWindow(QMainWindow):
         return is_ignored(path_a, path_b)
 
     def _pair_feedback_neighbors(self, path):
-        from core.feedback import list_ignored, canonical_path
+        from core.feedback import canonical_path, list_ignored
         key = canonical_path(path)
         found = set()
         for row in list_ignored():
@@ -1301,21 +1311,24 @@ class MainWindow(QMainWindow):
         return sorted(found)
 
     def _toggle_pair_feedback(self, path_a, path_b):
-        from core.feedback import mark_not_duplicate, unmark_not_duplicate, is_ignored
+        from core.feedback import is_ignored, mark_not_duplicate, unmark_not_duplicate
         if is_ignored(path_a, path_b):
             unmark_not_duplicate(path_a, path_b)
-            self.append_log(f"已撤销非重复标记：{os.path.basename(path_a)} ↔ {os.path.basename(path_b)}", "info")
+            self.append_log(
+                f"已撤销非重复标记：{os.path.basename(path_a)} ↔ {os.path.basename(path_b)}",
+                "info")
         else:
             mark_not_duplicate(path_a, path_b, "用户确认不是重复素材")
-            self.append_log(f"已记住这对不是重复素材，后续扫描不再同组显示：{os.path.basename(path_a)} ↔ {os.path.basename(path_b)}", "info")
+            self.append_log(
+                f"已记住这对不是重复素材，后续扫描不再同组显示："
+                f"{os.path.basename(path_a)} ↔ {os.path.basename(path_b)}", "info")
         self._refresh_result_groups()
 
     def _refresh_result_groups(self):
-        """Apply not-duplicate constraints, then type filter / search / sorting."""
+        """应用非重复反馈约束、类型筛选、搜索与排序。"""
         if not self.result:
             self._update_feedback_button()
             return
-        from core.feedback import get_ignored_pairs, canonical_pair
         base_groups = self._all_detected_groups or self._unfiltered_groups or self.result.groups
         scanned_paths = [media.path for group in base_groups for media in group.files]
         ignored = get_ignored_pairs(scanned_paths)
@@ -1332,12 +1345,12 @@ class MainWindow(QMainWindow):
                     kind=group.kind, files=part, detail=group.detail,
                     match_ranges={p: r for p, r in group.match_ranges.items()
                                   if any(m.path == p for m in part)},
-                    match_offset=group.match_offset, match_shared_sec=group.match_shared_sec,
-                    advice=group.advice, confidence=group.confidence, warning=group.warning,
-                    manual_keep=group.manual_keep)
+                    match_offset=group.match_offset,
+                    match_shared_sec=group.match_shared_sec,
+                    advice=group.advice, confidence=group.confidence,
+                    warning=group.warning, manual_keep=group.manual_keep)
                 groups.append(new_group)
 
-        # ---- 类型过滤 + 路径/文件名搜索（只影响展示与导出口径）----
         kind_filter = (self.filter_combo.currentData()
                        if hasattr(self, "filter_combo") else "all")
         query = (self.search_edit.text().strip().lower()
@@ -1347,10 +1360,9 @@ class MainWindow(QMainWindow):
         if query:
             def _group_hit(g):
                 return any(query in m.path.lower() or query in m.name.lower()
-                          for m in g.files)
+                           for m in g.files)
             groups = [g for g in groups if _group_hit(g)]
 
-        # ---- 排序 ----
         mode = (self.sort_combo.currentData()
                 if hasattr(self, "sort_combo") else "default")
         if mode == "wasted":
@@ -1366,23 +1378,28 @@ class MainWindow(QMainWindow):
         self.result.groups = groups
         self._populate_tree(self.result)
         self._path_media = {m.path: m for g in base_groups for m in g.files}
-        self._update_stats(self.result.total_media, self.result.redundant_copy_count,
-                           self.result.similar_video_count, self.result.wasted_bytes)
+        self._update_stats(
+            self.result.total_media, self.result.redundant_copy_count,
+            self.result.similar_video_count, self.result.wasted_bytes)
         self._update_feedback_button()
 
+    # ================= 审片预览与多路视频同步对照 =================
     def on_tree_current_changed(self, current, previous):
         if current is not None:
             self.on_item_clicked(current, 0)
 
     def on_item_clicked(self, item, column):
-        """单击分组打开对照；单击文件播放该文件；双击文件定位匹配区间。"""
         if item.parent() is None:
             ranges = item.data(0, Qt.UserRole + 4) or {}
             if ranges:
                 self._show_group_comparison(item, seek_to_match=True)
                 return
             if item.childCount() > 0:
-                self.match_range_label.setText("该分组没有可定位的画面匹配区间。")
+                first_path = item.child(0).data(0, Qt.UserRole)
+                if first_path and os.path.isfile(first_path):
+                    self._show_preview(first_path)
+                else:
+                    self._set_match_range_text("")
             return
         path = item.data(0, Qt.UserRole)
         if path:
@@ -1411,9 +1428,8 @@ class MainWindow(QMainWindow):
         if len(paths) < 2 or not ranges:
             self.preview_image_label.setText("此分组没有可定位的画面匹配区间。")
             self.preview_stack.setCurrentWidget(self.preview_image_label)
-            self.match_range_label.setText("")
+            self._set_match_range_text("")
             return
-        # 3 条以上的组也同屏并排（上限 4 窗格，超出部分用“成员对照”提示）
         shown = paths[:self._max_compare_panes]
         self.current_match_ranges = ranges
         self.current_match_offset = top.data(0, Qt.UserRole + 6)
@@ -1433,28 +1449,28 @@ class MainWindow(QMainWindow):
                 self.video_sliders[idx].set_match_range(
                     start_end[0] * 1000, start_end[1] * 1000,
                     self.video_sliders[idx].maximum())
-            else:
-                self.video_sliders[idx].set_match_range(None, None,
-                                                        self.video_sliders[idx].maximum())
-            if start_end:
                 seek_ms = int(start_end[0] * 1000) if seek_to_match else 0
                 self._pending_video_seek[idx] = None
                 self.video_sliders[idx].setValue(seek_ms)
                 self._seek_capture_ms(idx, seek_ms)
             else:
+                self.video_sliders[idx].set_match_range(
+                    None, None, self.video_sliders[idx].maximum())
                 self._pending_video_seek[idx] = None
         rlist = [f"{os.path.basename(p)} {a:.2f}–{b:.2f}s"
                  for p, (a, b) in ranges.items()]
         more = (f" · 另有 {len(paths) - n_show} 个成员未并排显示"
                 if len(paths) > n_show else "")
-        self.match_range_label.setText(
+        self._set_match_range_text(
             f"指纹共同区间：{self.current_match_shared_sec:.1f}s · "
             + "  |  ".join(rlist)
-            + (f" · 时间偏移 {self.current_match_offset:+.2f}s" if self.current_match_offset is not None else "")
-            + " · 双击匹配区间可跳转" + more)
+            + (f" · 偏移 {self.current_match_offset:+.2f}s"
+               if self.current_match_offset is not None else "")
+            + more)
         self.preview_stack.setCurrentWidget(self.compare_widget)
         self.detail_tabs.setCurrentWidget(self.preview_box)
-        self.preview_info.setText("正在播放的是源视频；绿色时间轴段为指纹匹配范围。可拖动任一时间轴独立核对。")
+        self.preview_info.setText(
+            "同步审片模式：绿色时间轴区段为指纹匹配区间；点击任一播放键或拖动进度条即可多路同步核对。")
 
     def _show_single_video(self, path):
         media = getattr(self, "_path_media", {}).get(path)
@@ -1464,7 +1480,6 @@ class MainWindow(QMainWindow):
         self.current_group_files = [path]
         self.current_match_ranges = {}
         self._pending_video_seek = [None] * self._max_compare_panes
-        # 单视频预览：只显示第一个窗格，其余窗格收起并复位文案
         self.video_panes[0].setVisible(True)
         self.video_names[0].setVisible(True)
         for i in range(1, self._max_compare_panes):
@@ -1477,26 +1492,23 @@ class MainWindow(QMainWindow):
             self.video_playing[i] = False
         self.video_playing[0] = False
         self._sync_play_buttons()
-        self.match_range_label.setText("单视频预览 · 用时间轴拖动到任意时刻；选择匹配分组可并排对照。")
+        self._set_match_range_text("")
         self.video_names[0].setText(os.path.basename(path))
         self.video_sliders[0].set_match_range(None, None, 0)
         self._open_video_capture(0, path)
         self.preview_stack.setCurrentWidget(self.compare_widget)
         self.detail_tabs.setCurrentWidget(self.preview_box)
-        self.preview_info.setText(f"源文件：{path} · 点击 ▶ 播放，拖动时间轴定位。")
+        self.preview_info.setText(f"源文件：{path}\n单视频审看模式 · 拖动时间轴定位，单击所属分组可开启多路同步对照。")
 
     def _adapt_video_pair_layout(self):
-        """竖屏素材左右并排，横屏素材上下堆叠，保留可拖分隔条。"""
         if len(self.current_group_files) < 2:
             return
-        # 只看当前可见窗格的维度，避免隐藏窗格的 (0,0) 干扰方向判断
         dims = [self.video_dimensions[i]
                 for i in range(len(self.current_group_files))]
         if not all(w > 0 and h > 0 for w, h in dims):
             return
         landscape = all(w >= h for w, h in dims)
         mixed = any((d[0] >= d[1]) != (dims[0][0] >= dims[0][1]) for d in dims[1:])
-        # For mixed-orientation pairs, stacking preserves the useful height for both.
         vertical = bool(landscape or mixed)
         if vertical == self._vertical_orientation_mode:
             return
@@ -1558,7 +1570,8 @@ class MainWindow(QMainWindow):
             self.video_caps[idx] = None
         if idx < len(self.video_playing):
             self.video_playing[idx] = False
-            self.video_play_buttons[idx].setText("▶")
+            self.video_play_buttons[idx].setIcon(make_icon("play", TEXT_PRIMARY, 12))
+            self.video_play_buttons[idx].setToolTip("播放")
 
     def _read_video_frame(self, idx):
         cap = self.video_caps[idx]
@@ -1594,13 +1607,12 @@ class MainWindow(QMainWindow):
 
     def _toggle_video(self, idx):
         if self.video_caps[idx] is None:
-            self.video_time_labels[idx].setText("先选择一个可读视频")
+            self.video_time_labels[idx].setText("未加载视频")
             return
         if self.video_playing[idx]:
             self.video_playing[idx] = False
         else:
             self.video_playing[idx] = True
-            # 对照模式下同步播放：其余已打开的窗格一起动，时间轴各自映射
             if len(self.current_group_files) > 1:
                 for other in range(len(self.current_group_files)):
                     if other != idx and self.video_caps[other] is not None:
@@ -1611,7 +1623,10 @@ class MainWindow(QMainWindow):
 
     def _sync_play_buttons(self):
         for i, playing in enumerate(self.video_playing):
-            self.video_play_buttons[i].setText("暂停" if playing else "▶")
+            btn = self.video_play_buttons[i]
+            btn.setIcon(make_icon("pause" if playing else "play",
+                                  "#FFFFFF" if playing else TEXT_PRIMARY, 12))
+            btn.setToolTip("暂停" if playing else "播放")
         if not any(self.video_playing):
             self._frame_timer.stop()
 
@@ -1625,7 +1640,6 @@ class MainWindow(QMainWindow):
             return
         ranges = [self.current_match_ranges.get(p) for p in self.current_group_files]
         self._player_sync_busy = True
-        # 同步其余窗格：各自按「本窗格匹配区间起点 + 相对偏移」映射
         for other in range(len(self.current_group_files)):
             if other == idx or self.video_caps[other] is None:
                 continue
@@ -1669,21 +1683,17 @@ class MainWindow(QMainWindow):
                     desired = source_pos
                 if desired >= self.video_sliders[target].maximum():
                     self.video_playing[target] = False
-                    self.video_play_buttons[target].setText("▶")
                 else:
                     self._seek_capture_ms(target, max(0, desired))
             if source_pos >= self.video_sliders[source].maximum():
                 self.video_playing[source] = False
-                self.video_play_buttons[source].setText("▶")
                 self._frame_timer.stop()
             self._sync_play_buttons()
 
     def _on_video_duration(self, idx, duration):
-        # Retained as compatibility hook; OpenCV reports exact duration in _open_video_capture.
         pass
 
     def _sync_video_positions(self):
-        # OpenCV frame timer owns position synchronization.
         return
 
     def _on_video_position(self, idx, position):
@@ -1694,25 +1704,24 @@ class MainWindow(QMainWindow):
             f"{self._format_ms(position)} / {self._format_ms(slider.maximum())}")
 
     def _show_preview(self, path):
-        """加载预览：图片显示缩略图，视频显示首帧或占位。"""
         media = getattr(self, "_path_media", {}).get(path)
         info_lines = [f"路径：{path}"]
         if media:
-            info_lines.append(
-                f"大小：{media.size_str}    修改：{media.mtime_str}")
-            info_lines.append(f"MD5：{media.md5 or '（未计算：快速指纹未命中，无需全量哈希）'}")
+            meta_parts = [f"大小：{media.size_str}", f"修改：{media.mtime_str}"]
+            meta_parts.append(
+                f"MD5：{media.md5[:16]}…" if media.md5 else "MD5：快速指纹跳过")
             pts = media.extra.get("sig_points")
             if pts:
                 step = media.extra.get("sig_step")
-                info_lines.append(f"段级指纹：{pts} 个采样点（每 {step}s 一点）")
+                meta_parts.append(f"指纹：{pts} 点/{step}s")
             crop = media.extra.get("sig_crop")
             if crop:
-                info_lines.append(f"黑边裁剪：{crop[2] - crop[0]}×{crop[3] - crop[1]}")
+                meta_parts.append(f"有效画面：{crop[2] - crop[0]}×{crop[3] - crop[1]}")
+            info_lines.append("   ·   ".join(meta_parts))
             if media.ocr_text:
-                info_lines.append(f"OCR 文本：{media.ocr_text[:120]}")
+                info_lines.append(f"OCR：{media.ocr_text[:90]}")
         self.preview_info.setText("\n".join(info_lines))
 
-        ext = os.path.splitext(path)[1].lower()
         try:
             if media and media.media_type == "image":
                 pix = QPixmap(path)
@@ -1728,7 +1737,6 @@ class MainWindow(QMainWindow):
                     self.preview_image_label.setPixmap(self._scaled(pix))
                 self.detail_tabs.setCurrentWidget(self.preview_box)
             else:
-                # 视频单击即加载可播放控件；双击带匹配区间的行会跳到该时间。
                 self._show_single_video(path)
         except Exception as e:
             self.preview_image_label.setPixmap(QPixmap())
@@ -1738,6 +1746,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._adapt_tree_columns()
         if hasattr(self, "preview_image_label"):
             pixmap = self.preview_image_label.pixmap()
             if pixmap is not None and not pixmap.isNull():
@@ -1749,17 +1758,14 @@ class MainWindow(QMainWindow):
             self.preview_image_label.setPixmap(self._scaled(self._preview_source_pixmap))
 
     def _scaled(self, pix):
-        """按预览区大小等比缩放。"""
         area = self.preview_image_label.size()
         w = max(200, area.width() - 8)
         h = max(200, area.height() - 8)
         return pix.scaled(QSize(w, h), Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
     def _grab_video_frame(self, path):
-        """用 OpenCV 抓取视频中间帧并转为 QPixmap，失败返回 None。"""
         try:
             import cv2
-            from PyQt5.QtGui import QImage
             cap = cv2.VideoCapture(path)
             if not cap.isOpened():
                 cap.release()
@@ -1780,7 +1786,6 @@ class MainWindow(QMainWindow):
 
     # ================= 批量处理 =================
     def _checked_media(self):
-        """收集所有勾选的文件 MediaFile 路径。"""
         checked = []
         root = self.tree.invisibleRootItem()
         for i in range(root.childCount()):
@@ -1793,8 +1798,15 @@ class MainWindow(QMainWindow):
                         checked.append((child, path))
         return checked
 
+    def _set_delete_selection_state(self, count: int):
+        has_sel = count > 0
+        self.btn_delete.setProperty("hasSelection", has_sel)
+        self.btn_delete.setIcon(make_icon("trash", "#FFFFFF" if has_sel else SEM_ROSE, 14))
+        self.btn_delete.setText(f"移入废纸篓 ({count})" if has_sel else "移入废纸篓")
+        self.btn_delete.style().unpolish(self.btn_delete)
+        self.btn_delete.style().polish(self.btn_delete)
+
     def _update_selection_summary(self, *_args):
-        """更新待删除文件数量与空间预估。"""
         checked = self._checked_media()
         total = 0
         for _child, path in checked:
@@ -1805,16 +1817,15 @@ class MainWindow(QMainWindow):
                 pass
         if checked:
             self.selection_summary.setText(
-                f"已选 {len(checked)} 项 · 将释放约 {format_size(total)} · "
-                "每个可删除分组至少保留 1 份（文件将移入废纸篓）")
+                f"已勾选 {len(checked)} 个副本 · 预计释放 {format_size(total)} · "
+                "每个可删除分组至少保留 1 份，默认移入废纸篓")
             self.selection_summary.setVisible(True)
-            self.btn_delete.setText(f"移入废纸篓 {len(checked)} 个")
+            self._set_delete_selection_state(len(checked))
         else:
             self.selection_summary.setVisible(False)
-            self.btn_delete.setText("移入废纸篓")
+            self._set_delete_selection_state(0)
 
     def on_select_copies(self):
-        """一键选中每组除「保留项」外的所有副本（跳过"片段关系"分组）。"""
         if not self.result:
             return
         count, skipped = 0, 0
@@ -1822,16 +1833,12 @@ class MainWindow(QMainWindow):
         for i in range(root.childCount()):
             top = root.child(i)
             if not top.data(0, Qt.UserRole + 3):
-                # 非副本分组（含相同片段 / 包含 / 文字相似）：绝不自动勾选
                 skipped += 1
-                for j in range(top.childCount()):
-                    top.child(j).setCheckState(0, Qt.Unchecked)
                 continue
             keep_idx = top.data(0, Qt.UserRole + 13)
             for j in range(top.childCount()):
                 child = top.child(j)
                 idx = child.data(0, Qt.UserRole + 1)
-                # 当前策略的保留项不勾选，其余全部勾选
                 if idx is not None and idx != keep_idx:
                     child.setCheckState(0, Qt.Checked)
                     count += 1
@@ -1844,13 +1851,11 @@ class MainWindow(QMainWindow):
         self._update_selection_summary()
 
     def on_batch_delete(self):
-        """批量删除选中的文件。"""
         checked = self._checked_media()
         if not checked:
-            QMessageBox.information(self, "提示", "请先勾选要删除的文件（可用「一键选中副本」）。")
+            QMessageBox.information(self, "提示", "请先勾选要删除的文件（可用「选中副本」一键勾选）。")
             return
 
-        # 安全不变量：每个可删除分组至少留一份；不能通过手工勾选删空整个组。
         from core.feedback import is_ignored
         for i in range(self.tree.topLevelItemCount()):
             top = self.tree.topLevelItem(i)
@@ -1861,19 +1866,19 @@ class MainWindow(QMainWindow):
                               if top.child(j).checkState(0) == Qt.Checked]
             member_paths = [top.child(j).data(0, Qt.UserRole)
                             for j in range(top.childCount())]
-            if any(is_ignored(a, b) for i, a in enumerate(member_paths)
-                   for b in member_paths[i + 1:]):
+            if any(is_ignored(a, b) for ii, a in enumerate(member_paths)
+                   for b in member_paths[ii + 1:]):
                 QMessageBox.warning(
                     self, "反馈冲突保护",
-                    "本组包含曾标记为‘不是重复’的视频对。请勿按该混合分组批量删除；"
+                    "本组包含曾标记为「不是重复」的视频对。请勿按该混合分组批量删除；"
                     "重新扫描后程序会按反馈拆开分组。")
                 return
-            selected_in_group = len(selected_paths)
-            if selected_in_group >= top.childCount():
-                QMessageBox.warning(self, "无法删除", "每个重复分组必须至少保留一份文件。请取消其中一项的勾选。")
+            if len(selected_paths) >= top.childCount():
+                QMessageBox.warning(
+                    self, "无法删除",
+                    "每个重复分组必须至少保留一份文件。请取消其中一项的勾选。")
                 return
 
-        total_bytes = 0
         sizes_by_path = {}
         for _child, path in checked:
             media = getattr(self, "_path_media", {}).get(path)
@@ -1882,8 +1887,7 @@ class MainWindow(QMainWindow):
             except OSError:
                 sz = 0
             sizes_by_path[path] = sz
-            total_bytes += sz
-        # 快照各组类型与当前策略的保留项：删除会重建树，审计与确认框先用快照。
+
         audit = {}
         keep_names = []
         for i in range(self.tree.topLevelItemCount()):
@@ -1904,17 +1908,13 @@ class MainWindow(QMainWindow):
             if kept_path:
                 keep_names.append(os.path.basename(kept_path))
 
-        # 删除确认面板：预演「删几个 / 释放多少 / 涉及多少组、保留谁」，
-        # 清单可展开；废纸篓不可用时才出现「永久删除」选项（需二次确认）。
         from core.trash import backend as _trash_backend
-        from ui.widgets import DeleteConfirmDialog
         dlg = DeleteConfirmDialog(
             self,
             paths=[p for _c, p in checked],
             sizes=[sizes_by_path.get(p, 0) for _c, p in checked],
             keep_names=keep_names,
-            root_dir=self.path_edit.text().strip() or (self.worker.root
-                                                       if self.worker else ""),
+            root_dir=self.path_edit.text().strip() or (self.worker.root if self.worker else ""),
             trash_available=_trash_backend() != "permanent")
         if dlg.exec_() != QDialog.Accepted:
             return
@@ -1958,7 +1958,6 @@ class MainWindow(QMainWindow):
                 failed += 1
                 self.append_log(f"删除失败：{path}（{e}）", "error")
 
-        # 删除审计：每条含时间戳/路径/组类型/保留项/体积/后端，可追溯与事后核对。
         if audit_records:
             from core.trash import write_log
             try:
@@ -1976,7 +1975,6 @@ class MainWindow(QMainWindow):
             f"{action} {deleted} 个，约 {format_size(freed)}，失败 {failed} 个。")
 
     def _reconcile_after_delete(self, deleted_count):
-        """删除后统一重建分组行、统计和缓存，避免显示旧计数。"""
         if not self.result:
             return
         groups = []
@@ -1992,7 +1990,6 @@ class MainWindow(QMainWindow):
                 if media and os.path.exists(path):
                     remaining.append(media)
             if len(remaining) >= (2 if deletable else 1):
-                from core.deduplicator import DuplicateGroup
                 groups.append(DuplicateGroup(
                     kind=kind, files=remaining, detail=top.toolTip(0),
                     match_ranges={p: r for p, r in
@@ -2018,7 +2015,6 @@ class MainWindow(QMainWindow):
         self._update_selection_summary()
 
     def on_open_dir(self):
-        """打开当前选中文件所在文件夹。"""
         item = self.tree.currentItem()
         if not item:
             QMessageBox.information(self, "提示", "请先在列表中选择一个文件。")
@@ -2030,7 +2026,6 @@ class MainWindow(QMainWindow):
         self._reveal_in_file_manager(path)
 
     def _reveal_in_file_manager(self, path):
-        """跨平台在文件管理器中定位文件。"""
         try:
             if sys.platform == "darwin":
                 subprocess.run(["open", "-R", path])
@@ -2042,7 +2037,6 @@ class MainWindow(QMainWindow):
             self.append_log(f"打开文件夹失败：{e}", "error")
 
     def on_export(self):
-        """导出重复清单（Excel / TXT）。"""
         if not self.result or not self.result.groups:
             QMessageBox.information(self, "提示", "当前没有可导出的重复结果。")
             return
@@ -2065,7 +2059,6 @@ class MainWindow(QMainWindow):
             self.append_log(f"清单已导出：{path}", "info")
             QMessageBox.information(self, "完成", f"清单已导出到：\n{path}")
         except ImportError:
-            # 缺 openpyxl，降级 TXT
             txt_path = os.path.splitext(path)[0] + ".txt"
             exporter.export_txt(self.result, txt_path)
             self.append_log(f"未安装 openpyxl，已改为导出 TXT：{txt_path}", "warn")
@@ -2077,17 +2070,16 @@ class MainWindow(QMainWindow):
     # ================= 日志 =================
     def append_log(self, msg, level="info"):
         if level == "ocr":
-            # ponytail: 每 50 条聚合逐文件 OCR 日志，避免大库刷屏；需要逐条排查时再调整阈值。
             self._ocr_log_count += 1
             if self._ocr_log_count >= 50:
                 self.append_log(f"视频进度：本批已处理 {self._ocr_log_count} 个", "info")
                 self._ocr_log_count = 0
             return
-        color = LOG_COLORS.get(level, "#C8C8C8")
-        prefix = {"info": "•", "warn": "⚠", "error": "✕", "ocr": "🔎"}.get(level, "•")
+        color = LOG_COLORS.get(level, "#B6C0D1")
+        tag = {"info": "INFO", "warn": "WARN", "error": "ERR ", "ocr": "OCR "}.get(level, "INFO")
         self.log_view.append(
-            f'<span style="color:{color}">{prefix} {self._escape(msg)}</span>')
-        # 自动滚动到底部
+            f'<span style="color:#5E6778">[{tag}]</span> '
+            f'<span style="color:{color}">{self._escape(msg)}</span>')
         sb = self.log_view.verticalScrollBar()
         sb.setValue(sb.maximum())
 
@@ -2097,7 +2089,6 @@ class MainWindow(QMainWindow):
                 .replace(">", "&gt;"))
 
     def closeEvent(self, event):
-        """确认中断扫描，并避免销毁仍在运行的 QThread。"""
         if self.worker and self.worker.isRunning():
             reply = QMessageBox.question(
                 self, "扫描仍在运行",

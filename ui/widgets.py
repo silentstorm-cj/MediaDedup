@@ -1,28 +1,35 @@
-"""通用界面组件：内联横条、空态卡片、删除确认面板。
+"""通用界面组件：内联横条、空态引导视图、删除预演确认面板。
 
-把原来散落在 QMessageBox / 空白树区的状态表达收敛成可复用控件。
-所有文案为中文，不走系统原生弹窗，避免浅色系统下与深色主界面割裂。
+采用统一校准深色审片台视觉语言（ui.theme + ui.icons），不依赖系统原生弹窗，
+确保在 macOS 浅色/深色系统设置下都保持一致的高对比度与清晰层级。
 """
 from __future__ import annotations
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPainter, QPixmap
+from PyQt5.QtCore import QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
-    QSizePolicy, QVBoxLayout, QWidget, QPlainTextEdit,
+    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
+    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from core.scanner import format_size
+from ui.icons import make_empty_art, make_icon, make_icon_pixmap
+from ui.theme import (
+    ACCENT_BLUE_TEXT, BG_CHROME, BG_ELEVATED, BG_PANEL, BG_STAGE,
+    BORDER_CONTROL, BORDER_HAIRLINE, SEM_AMBER, SEM_AMBER_BG, SEM_AMBER_BORDER,
+    SEM_GREEN, SEM_GREEN_BG, SEM_GREEN_BORDER, SEM_ROSE, SEM_ROSE_BG,
+    SEM_ROSE_BORDER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+)
 
-# 语义色（与 _apply_style 中的 token 一致）
-C_INFO = "#7DC5FF"
-C_INFO_BG = "#163044"
-C_WARN = "#F5BE72"
-C_WARN_BG = "#382D1B"
-C_ERROR = "#FFA69B"
-C_ERROR_BG = "#3B2522"
-C_OK = "#85DBA8"
-C_OK_BG = "#183A29"
+# 兼容导出语义色常量
+C_INFO = ACCENT_BLUE_TEXT
+C_INFO_BG = "#152540"
+C_WARN = SEM_AMBER
+C_WARN_BG = SEM_AMBER_BG
+C_ERROR = SEM_ROSE
+C_ERROR_BG = SEM_ROSE_BG
+C_OK = SEM_GREEN
+C_OK_BG = SEM_GREEN_BG
 
 
 class Banner(QFrame):
@@ -34,23 +41,24 @@ class Banner(QFrame):
         super().__init__(parent)
         self.kind = kind
         palettes = {
-            "info": (C_INFO, C_INFO_BG, "#1E4A5E"),
-            "warn": (C_WARN, C_WARN_BG, "#7A5A24"),
-            "error": (C_ERROR, C_ERROR_BG, "#B4342A"),
-            "ok": (C_OK, C_OK_BG, "#1E7A52"),
+            "info": (C_INFO, C_INFO_BG, "#254B82"),
+            "warn": (C_WARN, C_WARN_BG, SEM_AMBER_BORDER),
+            "error": (C_ERROR, C_ERROR_BG, SEM_ROSE_BORDER),
+            "ok": (C_OK, C_OK_BG, SEM_GREEN_BORDER),
         }
         accent, bg, border = palettes.get(kind, palettes["info"])
+        self.setObjectName("Banner")
         self.setStyleSheet(
             f"QFrame#Banner {{ background:{bg}; border:1px solid {border};"
             f" border-radius:8px; }}"
             f" QLabel {{ color:{accent}; background:transparent; border:none; }}"
             f" QPushButton {{ background:transparent; color:{accent};"
-            f" border:1px solid {border}; padding:3px 10px; border-radius:5px; }}"
-            f" QPushButton:hover {{ background:#1B3A5B; }}")
-        self.setObjectName("Banner")
+            f" border:1px solid {border}; padding:3px 10px; border-radius:5px;"
+            f" font-size:12px; }}"
+            f" QPushButton:hover {{ background:rgba(255,255,255,0.08); }}")
         self.setMinimumHeight(38)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 4, 8, 4)
+        lay.setContentsMargins(12, 5, 8, 5)
         lay.setSpacing(10)
         self.label = QLabel("")
         self.label.setWordWrap(True)
@@ -60,8 +68,11 @@ class Banner(QFrame):
         self.action_btn.setVisible(False)
         self.action_btn.clicked.connect(self.actionClicked.emit)
         lay.addWidget(self.action_btn)
-        self.close_btn = QPushButton("关闭")
-        self.close_btn.setFixedWidth(26)
+        self.close_btn = QPushButton("")
+        self.close_btn.setIcon(make_icon("clear", accent, 12))
+        self.close_btn.setIconSize(QSize(12, 12))
+        self.close_btn.setToolTip("关闭提示")
+        self.close_btn.setFixedSize(26, 26)
         self.close_btn.setVisible(closable)
         self.close_btn.clicked.connect(self.hide)
         lay.addWidget(self.close_btn)
@@ -76,7 +87,7 @@ class Banner(QFrame):
 
 
 class EmptyState(QWidget):
-    """树区的空态占位卡片：区分「还没扫描 / 扫完没重复 / 已取消 / 出错」。"""
+    """列表区的空态引导视图：区分「尚未扫描 / 未发现重复 / 筛选无结果 / 出错」。"""
 
     primaryClicked = pyqtSignal()
     secondaryClicked = pyqtSignal()
@@ -85,35 +96,41 @@ class EmptyState(QWidget):
         super().__init__(parent)
         self.setObjectName("EmptyState")
         self.setStyleSheet(
-            "QWidget#EmptyState { background:#14222C; border:1px dashed #3B5464;"
-            " border-radius:10px; }"
-            " QLabel { background:transparent; border:none; }")
+            f"QWidget#EmptyState {{ background:{BG_PANEL}; border:none; }}"
+            f" QLabel {{ background:transparent; border:none; }}")
         lay = QVBoxLayout(self)
         lay.setAlignment(Qt.AlignCenter)
-        lay.setSpacing(10)
+        lay.setContentsMargins(32, 32, 32, 32)
+        lay.setSpacing(12)
+
         self.icon = QLabel()
         self.icon.setAlignment(Qt.AlignCenter)
-        self.icon.setFixedSize(48, 48)
-        lay.addWidget(self.icon)
+        self.icon.setFixedSize(56, 56)
+        lay.addWidget(self.icon, 0, Qt.AlignCenter)
+
         self.title = QLabel("")
         self.title.setAlignment(Qt.AlignCenter)
         f = QFont()
-        f.setPointSize(16)
-        f.setBold(True)
+        f.setPointSize(15)
+        f.setWeight(QFont.DemiBold)
         self.title.setFont(f)
-        self.title.setStyleSheet("color:#F1F6FA;")
+        self.title.setStyleSheet(f"color:{TEXT_PRIMARY};")
         lay.addWidget(self.title)
+
         self.desc = QLabel("")
         self.desc.setAlignment(Qt.AlignCenter)
         self.desc.setWordWrap(True)
-        self.desc.setMaximumWidth(440)
-        self.desc.setStyleSheet("color:#AFC2CF; font-size:12px;")
-        lay.addWidget(self.desc)
+        self.desc.setMaximumWidth(380)
+        self.desc.setStyleSheet(f"color:{TEXT_SECONDARY}; font-size:12px; line-height:1.5;")
+        lay.addWidget(self.desc, 0, Qt.AlignCenter)
+
+        lay.addSpacing(4)
         row = QHBoxLayout()
         row.setAlignment(Qt.AlignCenter)
         row.setSpacing(10)
         self.primary = QPushButton("")
         self.primary.setObjectName("primaryBtn")
+        self.primary.setMinimumWidth(116)
         self.primary.clicked.connect(self.primaryClicked.emit)
         self.secondary = QPushButton("")
         self.secondary.setObjectName("ghostBtn")
@@ -124,26 +141,7 @@ class EmptyState(QWidget):
         self.set_icon("info")
 
     def set_icon(self, kind):
-        colors = {"info": "#5DAEF8", "ok": C_OK, "warn": C_WARN, "error": C_ERROR}
-        c = QColor(colors.get(kind, colors["info"]))
-        pm = QPixmap(48, 48)
-        pm.fill(Qt.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(c.red(), c.green(), c.blue(), 38))
-        p.drawEllipse(3, 3, 42, 42)
-        p.setBrush(c)
-        if kind == "ok":
-            p.drawEllipse(19, 19, 10, 10)
-        elif kind in ("warn", "error"):
-            p.drawRoundedRect(21, 12, 6, 22, 3, 3)
-            p.drawEllipse(21, 37, 6, 6)
-        else:
-            p.drawEllipse(21, 12, 6, 6)
-            p.drawRoundedRect(21, 22, 6, 20, 3, 3)
-        p.end()
-        self.icon.setPixmap(pm)
+        self.icon.setPixmap(make_empty_art(kind, 56))
 
     def configure(self, title, desc, primary="", secondary="", kind="info",
                   primary_enabled=True, secondary_enabled=True):
@@ -164,57 +162,108 @@ class DeleteConfirmDialog(QDialog):
     def __init__(self, parent, paths, sizes, keep_names, root_dir,
                  trash_available=True):
         super().__init__(parent)
-        self.setWindowTitle("确认删除")
+        self.setObjectName("DeleteConfirmDialog")
+        self.setWindowTitle("确认清理副本")
         self.setModal(True)
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(540)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(
+            f"QDialog#DeleteConfirmDialog {{ background:{BG_CHROME}; color:{TEXT_PRIMARY}; }}"
+            f" QDialog#DeleteConfirmDialog QLabel {{ color:{TEXT_PRIMARY}; background:transparent; }}")
         self._permanent = False
         self._confirmed = False
+        self._count = len(paths)
         freed = sum(sizes)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay.setSpacing(14)
 
+        # ---- Header ----
+        head_row = QHBoxLayout()
+        head_row.setSpacing(12)
+        self._badge_lbl = QLabel()
+        self._badge_lbl.setFixedSize(36, 36)
+        self._badge_lbl.setAlignment(Qt.AlignCenter)
+        head_row.addWidget(self._badge_lbl)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
         title = QLabel(f"移入废纸篓 {len(paths)} 个文件")
         self.title = title
         f = QFont()
-        f.setPointSize(17)
-        f.setBold(True)
+        f.setPointSize(16)
+        f.setWeight(QFont.DemiBold)
         title.setFont(f)
-        title.setStyleSheet("color:#F1F6FA;")
-        lay.addWidget(title)
+        title.setStyleSheet(f"color:{TEXT_PRIMARY};")
+        title_col.addWidget(title)
 
-        freed_lbl = QLabel(f"释放 {format_size(freed)}")
-        freed_lbl.setStyleSheet(f"color:{C_OK}; font-size:15px; font-weight:bold;")
-        lay.addWidget(freed_lbl)
+        root_lbl = QLabel(f"扫描目录：{root_dir or '当前目录'}")
+        root_lbl.setStyleSheet(f"color:{TEXT_MUTED}; font-size:11px;")
+        root_lbl.setWordWrap(True)
+        title_col.addWidget(root_lbl)
+        head_row.addLayout(title_col, 1)
+        lay.addLayout(head_row)
+
+        # ---- Summary Panel ----
+        summary = QFrame()
+        summary.setStyleSheet(
+            f"QFrame {{ background:{BG_PANEL}; border:1px solid {BORDER_HAIRLINE};"
+            f" border-radius:8px; }}"
+            f" QLabel {{ border:none; background:transparent; }}")
+        slay = QVBoxLayout(summary)
+        slay.setContentsMargins(14, 12, 14, 12)
+        slay.setSpacing(6)
+
+        top_metric = QHBoxLayout()
+        m_cap = QLabel("预计释放磁盘空间")
+        m_cap.setStyleSheet(f"color:{TEXT_SECONDARY}; font-size:12px;")
+        freed_lbl = QLabel(format_size(freed))
+        freed_lbl.setStyleSheet(
+            f"color:{SEM_GREEN}; font-family:'Menlo',Monaco;"
+            f" font-size:16px; font-weight:700;")
+        top_metric.addWidget(m_cap)
+        top_metric.addStretch(1)
+        top_metric.addWidget(freed_lbl)
+        slay.addLayout(top_metric)
 
         keep_txt = "、".join(keep_names[:3]) + ("…" if len(keep_names) > 3 else "")
         keep_lbl = QLabel(
-            f"涉及 {len(keep_names)} 个分组，每组保留 1 份：{keep_txt or '（见清单）'}")
+            f"涉及 {len(keep_names)} 个分组，每组至少保留 1 份：{keep_txt or '（见清单）'}")
         keep_lbl.setWordWrap(True)
-        lay.addWidget(keep_lbl)
-        root_lbl = QLabel(f"位置：{root_dir}")
-        root_lbl.setStyleSheet("color:#AFC2CF; font-size:11px;")
-        root_lbl.setWordWrap(True)
-        lay.addWidget(root_lbl)
+        keep_lbl.setStyleSheet(f"color:{TEXT_SECONDARY}; font-size:12px;")
+        slay.addWidget(keep_lbl)
+        lay.addWidget(summary)
 
+        # ---- Expandable File List ----
         self.detail = QPlainTextEdit("\n".join(paths))
         self.detail.setReadOnly(True)
-        self.detail.setMinimumHeight(150)
+        self.detail.setMinimumHeight(140)
+        self.detail.setMaximumHeight(220)
+        self.detail.setStyleSheet(
+            f"QPlainTextEdit {{ background:{BG_STAGE}; color:{TEXT_SECONDARY};"
+            f" border:1px solid {BORDER_HAIRLINE}; border-radius:7px;"
+            f" padding:8px; font-family:'Menlo',Monaco; font-size:11px; }}")
         self.detail.setVisible(False)
         lay.addWidget(self.detail)
-        toggle = QPushButton("查看完整清单")
-        toggle.setObjectName("ghostBtn")
+
+        toggle_row = QHBoxLayout()
+        toggle = QPushButton(f"查看完整文件清单（{len(paths)} 项）")
+        toggle.setObjectName("subtleBtn")
 
         def _toggle():
             v = not self.detail.isVisible()
             self.detail.setVisible(v)
-            toggle.setText("收起清单" if v else "查看完整清单")
+            toggle.setText("收起清单" if v else f"查看完整文件清单（{len(paths)} 项）")
             self.adjustSize()
-        toggle.clicked.connect(_toggle)
-        lay.addWidget(toggle)
 
-        self.perm = QCheckBox("永久删除，不进废纸篓（不可恢复）")
+        toggle.clicked.connect(_toggle)
+        toggle_row.addWidget(toggle)
+        toggle_row.addStretch(1)
+        lay.addLayout(toggle_row)
+
+        # ---- Permanent Option ----
+        self.perm = QCheckBox("永久删除，不移入废纸篓（不可恢复）")
         self.perm.setObjectName("permanentOpt")
         self.perm.setChecked(False)
         if not trash_available:
@@ -225,14 +274,20 @@ class DeleteConfirmDialog(QDialog):
         self.perm.stateChanged.connect(self._on_perm)
         lay.addWidget(self.perm)
 
+        # ---- Footer Actions ----
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setStyleSheet(f"background:{BORDER_HAIRLINE};")
+        lay.addWidget(divider)
+
         btns = QHBoxLayout()
+        btns.setSpacing(10)
         btns.addStretch(1)
         self.cancel = QPushButton("取消")
         self.cancel.setObjectName("ghostBtn")
         self.cancel.setDefault(True)
         self.cancel.clicked.connect(self.reject)
         self.ok = QPushButton(f"移入废纸篓 {len(paths)} 个")
-        self._count = len(paths)
         self.ok.setObjectName("primaryBtn")
         self.ok.clicked.connect(self._accept)
         btns.addWidget(self.cancel)
@@ -250,9 +305,20 @@ class DeleteConfirmDialog(QDialog):
         self.title.setText(f"{action} {self._count} 个文件")
         self.ok.setText(f"{action} {self._count} 个")
         self.ok.setProperty("permanentAction", on)
-        self.perm.setStyleSheet(
-            "QCheckBox { color:#FFA69B; padding:6px; }"
-            if on else "")
+        self.ok.style().unpolish(self.ok)
+        self.ok.style().polish(self.ok)
+        if on:
+            self._badge_lbl.setStyleSheet(
+                f"background:{SEM_ROSE_BG}; border:1px solid {SEM_ROSE_BORDER}; border-radius:9px;")
+            self._badge_lbl.setPixmap(make_icon_pixmap("trash", SEM_ROSE, 18))
+            self.perm.setStyleSheet(
+                f"QCheckBox {{ color:{SEM_ROSE}; background:{SEM_ROSE_BG};"
+                f" border:1px solid {SEM_ROSE_BORDER}; border-radius:6px; padding:7px 10px; }}")
+        else:
+            self._badge_lbl.setStyleSheet(
+                f"background:{BG_ELEVATED}; border:1px solid {BORDER_CONTROL}; border-radius:9px;")
+            self._badge_lbl.setPixmap(make_icon_pixmap("trash", TEXT_SECONDARY, 18))
+            self.perm.setStyleSheet("")
 
     def _accept(self):
         # 永久删除需要第二次确认；移入废纸篓一次即可

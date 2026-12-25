@@ -47,8 +47,13 @@ rm -rf build dist "媒体查重工具.spec"
 export PYINSTALLER_CONFIG_DIR="$PWD/.pyi-build-cache"
 
 echo "==> 开始 PyInstaller 打包"
+ICON_ARGS=()
+if [ -f "assets/MediaDedup.icns" ]; then
+  ICON_ARGS=(--icon "assets/MediaDedup.icns")
+fi
 "$PY" -m PyInstaller --noconfirm --windowed \
   --name "MediaDedup" \
+  "${ICON_ARGS[@]}" \
   --osx-bundle-identifier com.local.mediadedup \
   --collect-submodules core \
   --collect-submodules ui \
