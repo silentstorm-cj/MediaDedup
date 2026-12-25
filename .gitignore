@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+
+# PyInstaller & build artifacts
+build/
+dist/
+.pyi-build-cache/
+*.app/
+*.dmg
+*.zip
+
+# Temp / tool dirs
+.temp/
+.codex/
+.watermark_tmp/
+*.bak
+*.bak-*
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride

@@ -1,0 +1,39 @@
+# 本地媒体查重 GUI 工具 —— 依赖清单
+# 一键安装：
+#   pip install -r requirements.txt
+#
+# 说明：
+#   - PyQt5        : GUI 框架（界面美观流畅）
+#   - Pillow       : 图片缩略图预览、图片信息读取
+#   - opencv-python: 视频关键帧截取（片头/中段/片尾）
+#   - numpy        : opencv 依赖 & 帧数据处理
+#   - openpyxl     : 导出重复清单为 Excel
+#
+# OCR 引擎（按优先级自动选择，任选其一即可）：
+#   - ocrmac      : 【首选】Apple 原生 Vision 框架的轻量封装（仅 macOS），
+#                   系统级模型、中英文精度高、Neural Engine 加速、完全离线、依赖极小
+#   - easyocr     : 回退方案，跨平台纯离线神经网络 OCR（依赖 torch，体积大）
+#   - pytesseract : 再回退方案，需另装系统级 tesseract-ocr（brew install tesseract tesseract-lang）
+
+PyQt5>=5.15
+Pillow>=9.0
+# 注意：OpenCV 5.x 与 PyInstaller 的 cv2 收集逻辑不兼容（打包后 import cv2
+# 会报 "recursion is detected during loading of cv2 binary extensions"），
+# 因此锁定 4.x。打包脚本已配套 rthook_cv2_native.py 启动钩子。
+opencv-python>=4.5,<5
+numpy>=1.21
+openpyxl>=3.0
+send2trash>=1.8
+
+# ---- OCR 引擎（macOS 推荐仅装 ocrmac）----
+ocrmac>=1.0            # 首选：Apple 原生 Vision（macOS）
+# easyocr>=1.6         # 回退：跨平台神经网络 OCR（取消注释启用，会拉入 torch）
+# pytesseract>=0.3.10  # 再回退：需系统 tesseract-ocr
+
+# ---- 视频解码加速（可选，但强烈建议装）----
+# 本项目会用 ffmpeg 一条管道完成「解码 + 抽帧 + 缩放 + 转灰度」，Python 只接收
+# 1fps/96px 的灰度帧，比 OpenCV 逐帧解码快 3~4 倍（见 README 第九节实测数据）。
+# 未安装时自动回退到 OpenCV 逐帧解码，结果完全一致，只是更慢。
+#   brew install ffmpeg
+# 注意：必须是**系统里的可执行文件**，pip 装不了；构建 .app 后运行时从 PATH /
+# /opt/homebrew/bin / /usr/local/bin 查找，不会被打进应用包。
