@@ -157,7 +157,7 @@ class EmptyState(QWidget):
 
 
 class DeleteConfirmDialog(QDialog):
-    """删除确认面板：预演「删几个 / 释放多少 / 保留什么」，默认移入废纸篓。"""
+    """删除确认面板：暗房语义分层预演「删几个 / 释放多少 / 保留什么」，默认移入废纸篓。"""
 
     def __init__(self, parent, paths, sizes, keep_names, root_dir,
                  trash_available=True):
@@ -166,118 +166,187 @@ class DeleteConfirmDialog(QDialog):
         self.setWindowTitle("确认清理副本")
         self.setModal(True)
         self.setMinimumWidth(540)
+        self.setMaximumWidth(640)
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(
-            f"QDialog#DeleteConfirmDialog {{ background:{BG_CHROME}; color:{TEXT_PRIMARY}; }}"
-            f" QDialog#DeleteConfirmDialog QLabel {{ color:{TEXT_PRIMARY}; background:transparent; }}")
         self._permanent = False
         self._confirmed = False
         self._count = len(paths)
+        self._trash_available = bool(trash_available)
         freed = sum(sizes)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setContentsMargins(22, 20, 22, 18)
         lay.setSpacing(14)
 
         # ---- Header ----
         head_row = QHBoxLayout()
         head_row.setSpacing(12)
         self._badge_lbl = QLabel()
-        self._badge_lbl.setFixedSize(36, 36)
+        self._badge_lbl.setObjectName("deleteBadge")
+        self._badge_lbl.setFixedSize(40, 40)
         self._badge_lbl.setAlignment(Qt.AlignCenter)
-        head_row.addWidget(self._badge_lbl)
+        head_row.addWidget(self._badge_lbl, 0, Qt.AlignTop)
 
         title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        title = QLabel(f"移入废纸篓 {len(paths)} 个文件")
-        self.title = title
-        f = QFont()
-        f.setPointSize(16)
-        f.setWeight(QFont.DemiBold)
-        title.setFont(f)
-        title.setStyleSheet(f"color:{TEXT_PRIMARY};")
-        title_col.addWidget(title)
+        title_col.setSpacing(3)
+        self.title = QLabel(f"移入废纸篓（{len(paths)} 个副本）")
+        self.title.setObjectName("deleteTitle")
+        title_col.addWidget(self.title)
 
-        root_lbl = QLabel(f"扫描目录：{root_dir or '当前目录'}")
-        root_lbl.setStyleSheet(f"color:{TEXT_MUTED}; font-size:11px;")
-        root_lbl.setWordWrap(True)
-        title_col.addWidget(root_lbl)
+        self._subtitle = QLabel("文件将移入 macOS 废纸篓，随时可恢复 · 每组至少保留 1 份原件")
+        self._subtitle.setObjectName("deleteSubtitle")
+        self._subtitle.setWordWrap(True)
+        title_col.addWidget(self._subtitle)
         head_row.addLayout(title_col, 1)
         lay.addLayout(head_row)
 
-        # ---- Summary Panel ----
+        # ---- Structured Summary Card ----
         summary = QFrame()
-        summary.setStyleSheet(
-            f"QFrame {{ background:{BG_PANEL}; border:1px solid {BORDER_HAIRLINE};"
-            f" border-radius:8px; }}"
-            f" QLabel {{ border:none; background:transparent; }}")
+        summary.setObjectName("deleteSummaryCard")
         slay = QVBoxLayout(summary)
-        slay.setContentsMargins(14, 12, 14, 12)
-        slay.setSpacing(6)
+        slay.setContentsMargins(16, 13, 16, 13)
+        slay.setSpacing(10)
 
-        top_metric = QHBoxLayout()
-        m_cap = QLabel("预计释放磁盘空间")
-        m_cap.setStyleSheet(f"color:{TEXT_SECONDARY}; font-size:12px;")
-        freed_lbl = QLabel(format_size(freed))
-        freed_lbl.setStyleSheet(
-            f"color:{SEM_GREEN}; font-family:'Menlo',Monaco;"
-            f" font-size:16px; font-weight:700;")
-        top_metric.addWidget(m_cap)
-        top_metric.addStretch(1)
-        top_metric.addWidget(freed_lbl)
-        slay.addLayout(top_metric)
+        metrics_row = QHBoxLayout()
+        metrics_row.setSpacing(16)
 
-        keep_txt = "、".join(keep_names[:3]) + ("…" if len(keep_names) > 3 else "")
-        keep_lbl = QLabel(
-            f"涉及 {len(keep_names)} 个分组，每组至少保留 1 份：{keep_txt or '（见清单）'}")
-        keep_lbl.setWordWrap(True)
-        keep_lbl.setStyleSheet(f"color:{TEXT_SECONDARY}; font-size:12px;")
-        slay.addWidget(keep_lbl)
+        left_m = QVBoxLayout()
+        left_m.setSpacing(2)
+        m1_k = QLabel("待清理副本")
+        m1_k.setObjectName("deleteMetricLabel")
+        m1_v = QLabel(f"{len(paths)} 个文件")
+        m1_v.setObjectName("deleteMetricValue")
+        left_m.addWidget(m1_k)
+        left_m.addWidget(m1_v)
+
+        right_m = QVBoxLayout()
+        right_m.setSpacing(2)
+        m2_k = QLabel("预计释放空间")
+        m2_k.setObjectName("deleteMetricLabel")
+        m2_k.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        m2_v = QLabel(format_size(freed))
+        m2_v.setObjectName("deleteMetricValueGreen")
+        m2_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        right_m.addWidget(m2_k)
+        right_m.addWidget(m2_v)
+
+        metrics_row.addLayout(left_m, 1)
+        metrics_row.addLayout(right_m, 1)
+        slay.addLayout(metrics_row)
+
+        card_div = QFrame()
+        card_div.setObjectName("deleteCardDivider")
+        slay.addWidget(card_div)
+
+        keep_txt = "、".join(keep_names[:3]) + (
+            f" 等 {len(keep_names)} 组" if len(keep_names) > 3 else "")
+        keep_row = QHBoxLayout()
+        keep_row.setSpacing(8)
+        k_key = QLabel("已保留原件")
+        k_key.setObjectName("deleteMetaKey")
+        k_key.setFixedWidth(68)
+        k_val = QLabel(keep_txt or "（见完整清单）")
+        k_val.setObjectName("deleteMetaVal")
+        k_val.setWordWrap(True)
+        keep_row.addWidget(k_key, 0, Qt.AlignTop)
+        keep_row.addWidget(k_val, 1)
+        slay.addLayout(keep_row)
+
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(8)
+        d_key = QLabel("扫描目录")
+        d_key.setObjectName("deleteMetaKey")
+        d_key.setFixedWidth(68)
+        root_text = root_dir or "当前目录"
+        d_val = QLabel(root_text)
+        d_val.setObjectName("deleteMetaVal")
+        d_val.setToolTip(root_text)
+        d_val.setWordWrap(True)
+        dir_row.addWidget(d_key, 0, Qt.AlignTop)
+        dir_row.addWidget(d_val, 1)
+        slay.addLayout(dir_row)
         lay.addWidget(summary)
 
-        # ---- Expandable File List ----
-        self.detail = QPlainTextEdit("\n".join(paths))
+        # ---- Disclosure Toggle (ABOVE list so it expands downward cleanly) ----
+        toggle_row = QHBoxLayout()
+        toggle_row.setContentsMargins(0, 0, 0, 0)
+        self._toggle_btn = QPushButton(f"查看待清理文件清单（{len(paths)} 项）")
+        self._toggle_btn.setObjectName("disclosureBtn")
+        self._toggle_btn.setIcon(make_icon("chevron_right", TEXT_SECONDARY, 12))
+        self._toggle_btn.setIconSize(QSize(12, 12))
+        toggle_row.addWidget(self._toggle_btn)
+        toggle_row.addStretch(1)
+        lay.addLayout(toggle_row)
+
+        import os
+        lines = []
+        norm_root = os.path.normpath(root_dir) if root_dir else ""
+        for p, sz in zip(paths, sizes):
+            name = os.path.basename(p)
+            folder = os.path.dirname(p)
+            rel_dir = folder
+            if norm_root:
+                try:
+                    cand = os.path.relpath(folder, norm_root)
+                    if not cand.startswith(".."):
+                        rel_dir = "" if cand == "." else cand + "/"
+                except ValueError:
+                    pass
+            sz_txt = format_size(sz) if sz else "—"
+            if rel_dir:
+                lines.append(f"{name}  ({sz_txt})  ·  {rel_dir}")
+            else:
+                lines.append(f"{name}  ({sz_txt})")
+
+        self.detail = QPlainTextEdit("\n".join(lines))
+        self.detail.setObjectName("deleteFileList")
         self.detail.setReadOnly(True)
-        self.detail.setMinimumHeight(140)
-        self.detail.setMaximumHeight(220)
-        self.detail.setStyleSheet(
-            f"QPlainTextEdit {{ background:{BG_STAGE}; color:{TEXT_SECONDARY};"
-            f" border:1px solid {BORDER_HAIRLINE}; border-radius:7px;"
-            f" padding:8px; font-family:'Menlo',Monaco; font-size:11px; }}")
+        self.detail.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.detail.setMinimumHeight(130)
+        self.detail.setMaximumHeight(210)
         self.detail.setVisible(False)
         lay.addWidget(self.detail)
-
-        toggle_row = QHBoxLayout()
-        toggle = QPushButton(f"查看完整文件清单（{len(paths)} 项）")
-        toggle.setObjectName("subtleBtn")
 
         def _toggle():
             v = not self.detail.isVisible()
             self.detail.setVisible(v)
-            toggle.setText("收起清单" if v else f"查看完整文件清单（{len(paths)} 项）")
+            self._toggle_btn.setIcon(
+                make_icon("chevron_down" if v else "chevron_right", TEXT_SECONDARY, 12))
+            self._toggle_btn.setText(
+                f"收起文件清单（{len(paths)} 项）" if v
+                else f"查看待清理文件清单（{len(paths)} 项）")
             self.adjustSize()
 
-        toggle.clicked.connect(_toggle)
-        toggle_row.addWidget(toggle)
-        toggle_row.addStretch(1)
-        lay.addLayout(toggle_row)
+        self._toggle_btn.clicked.connect(_toggle)
 
-        # ---- Permanent Option ----
-        self.perm = QCheckBox("永久删除，不移入废纸篓（不可恢复）")
+        # ---- Permanent Delete Escalation Card ----
+        self._perm_card = QFrame()
+        self._perm_card.setObjectName("permanentCard")
+        p_lay = QVBoxLayout(self._perm_card)
+        p_lay.setContentsMargins(12, 9, 12, 9)
+        p_lay.setSpacing(3)
+
+        self.perm = QCheckBox("永久删除，不移入废纸篓")
         self.perm.setObjectName("permanentOpt")
         self.perm.setChecked(False)
+        self._perm_hint = QLabel("勾选后将直接从磁盘抹除，无法在废纸篓恢复，并需要再次确认。")
+        self._perm_hint.setObjectName("permanentHint")
+        self._perm_hint.setWordWrap(True)
+
         if not trash_available:
             self.perm.setChecked(True)
             self.perm.setEnabled(False)
             self.perm.setText("废纸篓不可用 — 本次将永久删除（不可恢复）")
             self._permanent = True
+
         self.perm.stateChanged.connect(self._on_perm)
-        lay.addWidget(self.perm)
+        p_lay.addWidget(self.perm)
+        p_lay.addWidget(self._perm_hint)
+        lay.addWidget(self._perm_card)
 
         # ---- Footer Actions ----
         divider = QFrame()
-        divider.setFixedHeight(1)
-        divider.setStyleSheet(f"background:{BORDER_HAIRLINE};")
+        divider.setObjectName("deleteCardDivider")
         lay.addWidget(divider)
 
         btns = QHBoxLayout()
@@ -285,50 +354,74 @@ class DeleteConfirmDialog(QDialog):
         btns.addStretch(1)
         self.cancel = QPushButton("取消")
         self.cancel.setObjectName("ghostBtn")
+        self.cancel.setMinimumWidth(84)
+        self.cancel.setFixedHeight(34)
+        self.cancel.setAutoDefault(True)
         self.cancel.setDefault(True)
         self.cancel.clicked.connect(self.reject)
+
         self.ok = QPushButton(f"移入废纸篓 {len(paths)} 个")
-        self.ok.setObjectName("primaryBtn")
+        self.ok.setObjectName("confirmDeleteBtn")
+        self.ok.setIcon(make_icon("trash", "#FFFFFF", 13))
+        self.ok.setIconSize(QSize(13, 13))
+        self.ok.setMinimumWidth(136)
+        self.ok.setFixedHeight(34)
+        self.ok.setAutoDefault(False)
         self.ok.clicked.connect(self._accept)
         btns.addWidget(self.cancel)
         btns.addWidget(self.ok)
         lay.addLayout(btns)
+
         self.cancel.setFocus()
         self._apply_permanent_style(self._permanent)
+
+    @staticmethod
+    def _repolish(widget):
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
     def _on_perm(self, _state):
         self._permanent = self.perm.isChecked()
         self._apply_permanent_style(self._permanent)
 
-    def _apply_permanent_style(self, on):
+    def _apply_permanent_style(self, on: bool):
         action = "永久删除" if on else "移入废纸篓"
-        self.title.setText(f"{action} {self._count} 个文件")
+        self.title.setText(f"{action}（{self._count} 个副本）")
+        self._subtitle.setText(
+            "警告：文件将直接从磁盘永久抹除，跳过废纸篓且不可恢复"
+            if on else
+            "文件将移入 macOS 废纸篓，随时可恢复 · 每组至少保留 1 份原件"
+        )
         self.ok.setText(f"{action} {self._count} 个")
+        self.ok.setIcon(make_icon("alert" if on else "trash", "#FFFFFF", 13))
         self.ok.setProperty("permanentAction", on)
-        self.ok.style().unpolish(self.ok)
-        self.ok.style().polish(self.ok)
+
+        for w in (self._badge_lbl, self._subtitle, self._perm_card,
+                  self.perm, self._perm_hint):
+            w.setProperty("dangerActive", on)
+            self._repolish(w)
+        self._repolish(self.ok)
+
         if on:
-            self._badge_lbl.setStyleSheet(
-                f"background:{SEM_ROSE_BG}; border:1px solid {SEM_ROSE_BORDER}; border-radius:9px;")
-            self._badge_lbl.setPixmap(make_icon_pixmap("trash", SEM_ROSE, 18))
-            self.perm.setStyleSheet(
-                f"QCheckBox {{ color:{SEM_ROSE}; background:{SEM_ROSE_BG};"
-                f" border:1px solid {SEM_ROSE_BORDER}; border-radius:6px; padding:7px 10px; }}")
+            self._badge_lbl.setPixmap(make_icon_pixmap("alert", "#FFFFFF", 20))
         else:
-            self._badge_lbl.setStyleSheet(
-                f"background:{BG_ELEVATED}; border:1px solid {BORDER_CONTROL}; border-radius:9px;")
-            self._badge_lbl.setPixmap(make_icon_pixmap("trash", TEXT_SECONDARY, 18))
-            self.perm.setStyleSheet("")
+            self._badge_lbl.setPixmap(make_icon_pixmap("trash", SEM_ROSE, 19))
 
     def _accept(self):
         # 永久删除需要第二次确认；移入废纸篓一次即可
         if self._permanent and not self._confirmed:
             from PyQt5.QtWidgets import QMessageBox
             box = QMessageBox(self)
-            box.setWindowTitle("再次确认")
-            box.setText("这是不可逆操作，文件不会进入废纸篓。确定继续吗？")
+            box.setWindowTitle("再次确认永久删除")
+            box.setIconPixmap(make_empty_art("error", 40))
+            box.setText(f"确定永久删除这 {self._count} 个文件吗？")
+            box.setInformativeText("此操作不可逆，文件不会进入废纸篓。")
             yes = box.addButton("确定永久删除", QMessageBox.AcceptRole)
+            yes.setObjectName("confirmDeleteBtn")
+            self._repolish(yes)
             no = box.addButton("返回", QMessageBox.RejectRole)
+            no.setObjectName("ghostBtn")
+            self._repolish(no)
             box.setDefaultButton(no)
             box.exec_()
             if box.clickedButton() is not yes:

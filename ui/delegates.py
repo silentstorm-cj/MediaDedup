@@ -235,7 +235,11 @@ class DuplicateTreeDelegate(QStyledItemDelegate):
             if len(txt) == 19 and txt[10] == " " and txt[16] == ":":
                 txt = txt[:16]
             painter.setFont(self._mono_font)
-            painter.setPen(QColor(TEXT_MUTED))
+            meta_color = (
+                "#C7A3A8" if checked else
+                ("#B2C5E0" if selected else TEXT_MUTED)
+            )
+            painter.setPen(QColor(meta_color))
             painter.drawText(rect.adjusted(6, 0, -6, 0),
                              Qt.AlignVCenter | Qt.AlignLeft, txt)
 
@@ -244,7 +248,11 @@ class DuplicateTreeDelegate(QStyledItemDelegate):
             f = QFont(option.font)
             f.setPointSize(11)
             painter.setFont(f)
-            painter.setPen(QColor(TEXT_MUTED))
+            meta_color = (
+                "#C7A3A8" if checked else
+                ("#B2C5E0" if selected else TEXT_MUTED)
+            )
+            painter.setPen(QColor(meta_color))
             elided = QFontMetrics(f).elidedText(txt, Qt.ElideMiddle,
                                                 max(16, rect.width() - 14))
             painter.drawText(rect.adjusted(6, 0, -8, 0),

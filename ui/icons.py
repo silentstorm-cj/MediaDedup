@@ -21,7 +21,7 @@ from ui.theme import (
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 )
 
-_ASSET_VERSION = "v2"
+_ASSET_VERSION = "v3"
 
 
 def _canvas(size: int, dpr: float = 2.0) -> tuple[QPixmap, QPainter]:
@@ -209,6 +209,45 @@ def make_icon_pixmap(name: str, color: str = TEXT_SECONDARY, size: int = 16) -> 
         p.drawRoundedRect(QRectF(s * 0.14, s * 0.20, s * 0.72, s * 0.60), s * 0.09, s * 0.09)
         p.drawLine(QPointF(s * 0.50, s * 0.22), QPointF(s * 0.50, s * 0.78))
 
+    elif name == "layout_h":
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.20, s * 0.72, s * 0.60), s * 0.09, s * 0.09)
+        p.drawLine(QPointF(s * 0.50, s * 0.22), QPointF(s * 0.50, s * 0.78))
+
+    elif name == "layout_v":
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.20, s * 0.72, s * 0.60), s * 0.09, s * 0.09)
+        p.drawLine(QPointF(s * 0.16, s * 0.50), QPointF(s * 0.84, s * 0.50))
+
+    elif name == "jump_match":
+        p.drawLine(QPointF(s * 0.22, s * 0.24), QPointF(s * 0.22, s * 0.76))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        poly = QPolygonF([
+            QPointF(s * 0.34, s * 0.24),
+            QPointF(s * 0.82, s * 0.50),
+            QPointF(s * 0.34, s * 0.76),
+        ])
+        p.drawPolygon(poly)
+
+    elif name == "alert":
+        path = QPainterPath()
+        path.moveTo(s * 0.50, s * 0.16)
+        path.lineTo(s * 0.86, s * 0.80)
+        path.lineTo(s * 0.14, s * 0.80)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QPointF(s * 0.50, s * 0.38), QPointF(s * 0.50, s * 0.58))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QRectF(s * 0.455, s * 0.65, s * 0.09, s * 0.09))
+
+    elif name == "chevron_right":
+        p.drawLine(QPointF(s * 0.36, s * 0.24), QPointF(s * 0.66, s * 0.50))
+        p.drawLine(QPointF(s * 0.66, s * 0.50), QPointF(s * 0.36, s * 0.76))
+
+    elif name == "chevron_down":
+        p.drawLine(QPointF(s * 0.24, s * 0.36), QPointF(s * 0.50, s * 0.66))
+        p.drawLine(QPointF(s * 0.50, s * 0.66), QPointF(s * 0.76, s * 0.36))
+
     p.end()
     return pm
 
@@ -280,6 +319,7 @@ def ensure_qss_indicator_assets() -> dict[str, str]:
     paths = {
         "check_off": os.path.join(out_dir, "check_off.png"),
         "check_on": os.path.join(out_dir, "check_on.png"),
+        "check_danger_on": os.path.join(out_dir, "check_danger_on.png"),
         "check_disabled": os.path.join(out_dir, "check_disabled.png"),
         "tree_check_off": os.path.join(out_dir, "tree_check_off.png"),
         "tree_check_on": os.path.join(out_dir, "tree_check_on.png"),
@@ -325,6 +365,7 @@ def ensure_qss_indicator_assets() -> dict[str, str]:
 
     _save_checkbox(paths["check_off"], checked=False)
     _save_checkbox(paths["check_on"], checked=True, accent=ACCENT_BLUE_HOVER)
+    _save_checkbox(paths["check_danger_on"], checked=True, accent="#DC2626")
     _save_checkbox(paths["check_disabled"], checked=False, disabled=True)
     _save_checkbox(paths["tree_check_off"], checked=False)
     _save_checkbox(paths["tree_check_on"], checked=True, accent="#DC2626")

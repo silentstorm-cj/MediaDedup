@@ -15,16 +15,17 @@ import sqlite3
 import subprocess
 import sys
 
-from PyQt5.QtCore import QRectF, QSize, Qt, QSettings, QTimer
+from PyQt5.QtCore import QRect, QRectF, QSize, Qt, QSettings, QTimer
 from PyQt5.QtGui import (
-    QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
+    QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QPen,
+    QPixmap,
 )
 from PyQt5.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
     QMessageBox, QProgressBar, QPushButton, QShortcut, QSizePolicy, QSlider,
-    QSplitter, QStackedWidget, QTabWidget, QTextEdit, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget,
+    QSplitter, QStackedWidget, QStyle, QStyleOptionSlider, QTabWidget,
+    QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from core.deduplicator import (
@@ -43,15 +44,216 @@ from ui.icons import (
     make_icon_pixmap,
 )
 from ui.theme import (
-    LOG_COLORS, SEM_AMBER, SEM_CYAN, SEM_GREEN, SEM_ROSE, TAG_COLORS,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, build_stylesheet,
+    ACCENT_BLUE_HOVER, LOG_COLORS, SEM_AMBER, SEM_CYAN, SEM_GREEN, SEM_ROSE,
+    TAG_COLORS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, apply_darkroom_theme,
+    build_stylesheet,
 )
 from ui.widgets import DeleteConfirmDialog, EmptyState
 from ui.worker import ScanWorker
 
 
+class ElidedLabel(QLabel):
+    """支持中间省略且不撑宽父分栏的标签（防止超长文件名把对比窗挤成一大一小）。"""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(0)
+
+    def minimumSizeHint(self):
+        sh = super().minimumSizeHint()
+        return QSize(0, sh.height())
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text or "")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        rect = self.contentsRect()
+        fm = QFontMetrics(self.font())
+        elided = fm.elidedText(self.text(), Qt.ElideMiddle, max(10, rect.width()))
+        painter.drawText(rect, int(self.alignment()) | Qt.AlignVCenter, elided)
+        painter.end()
+
+
+class MediaCanvas(QWidget):
+    """自绘暗房媒体画布：彻底消除 QLabel 随 pixmap 锁定最小尺寸导致的分栏一大一小，
+    并在窗口缩放、拖拉分割条、横竖屏切换时实时按 Retina 清晰度等比居中重绘。"""
+
+    def __init__(self, placeholder="", parent=None):
+        super().__init__(parent)
+        self._source_pixmap = QPixmap()
+        self._scaled_cache_key = None
+        self._scaled_cache_pm = QPixmap()
+        self._placeholder = str(placeholder or "")
+        self._last_drawn_rect = QRect()
+        self.setObjectName("videoFrame")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumSize(110, 84)
+
+    def sizeHint(self):
+        return QSize(260, 180)
+
+    def minimumSizeHint(self):
+        return QSize(110, 84)
+
+    def setAlignment(self, _align):
+        pass
+
+    def setScaledContents(self, _scaled):
+        pass
+
+    def pixmap(self):
+        return self._source_pixmap
+
+    def setPixmap(self, pix):
+        self._source_pixmap = pix if (pix is not None and not pix.isNull()) else QPixmap()
+        self._scaled_cache_key = None
+        self._scaled_cache_pm = QPixmap()
+        self.update()
+
+    def text(self):
+        return self._placeholder
+
+    def setText(self, text):
+        self._placeholder = str(text or "")
+        self._source_pixmap = QPixmap()
+        self._scaled_cache_key = None
+        self._scaled_cache_pm = QPixmap()
+        self._last_drawn_rect = QRect()
+        self.update()
+
+    def clear_media(self, placeholder=""):
+        self.setText(placeholder)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        rect = self.rect()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#050608"))
+        painter.drawRoundedRect(QRectF(rect), 5.0, 5.0)
+
+        avail = rect.adjusted(4, 4, -4, -4)
+        if not self._source_pixmap.isNull() and avail.width() > 4 and avail.height() > 4:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            target_w = max(1, int(round(avail.width() * dpr)))
+            target_h = max(1, int(round(avail.height() * dpr)))
+            ck = (self._source_pixmap.cacheKey(), target_w, target_h)
+            if self._scaled_cache_key != ck:
+                scaled = self._source_pixmap.scaled(
+                    target_w, target_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                scaled.setDevicePixelRatio(dpr)
+                self._scaled_cache_pm = scaled
+                self._scaled_cache_key = ck
+            pm = self._scaled_cache_pm
+            draw_w = int(round(pm.width() / dpr))
+            draw_h = int(round(pm.height() / dpr))
+            dx = avail.left() + (avail.width() - draw_w) // 2
+            dy = avail.top() + (avail.height() - draw_h) // 2
+            self._last_drawn_rect = QRect(dx, dy, draw_w, draw_h)
+            painter.drawPixmap(dx, dy, pm)
+        else:
+            self._last_drawn_rect = QRect()
+            if self._placeholder:
+                painter.setPen(QColor(TEXT_MUTED))
+                painter.setFont(self.font())
+                painter.drawText(avail, Qt.AlignCenter | Qt.TextWordWrap, self._placeholder)
+        painter.end()
+
+
+def _fitted_box_area(box_w: float, box_h: float, aspect: float) -> float:
+    """计算给定矩形容器内等比缩放后的真实可见画面面积。"""
+    w = max(1.0, float(box_w))
+    h = max(1.0, float(box_h))
+    r = max(0.25, min(4.0, float(aspect)))
+    if w / h >= r:
+        vis_h = h
+        vis_w = h * r
+    else:
+        vis_w = w
+        vis_h = w / r
+    return vis_w * vis_h
+
+
+def choose_pair_layout(dims: list[tuple[int, int]], stage_w: int, stage_h: int,
+                       mode: str = "auto", chrome_h: int = 74):
+    """根据两路媒体真实宽高与当前审片区尺寸，选择最均衡的对比排布。
+
+    返回 ``(orientation: Qt.Orientation, weights: tuple[int, int], label: str)``：
+    - 双竖屏 → 左右并排（50/50）
+    - 双横屏 → 上下堆叠（50/50）
+    - 横竖混排 → 同时评估左右与上下在 [38%, 62%] 区间内的等面积切分，
+      选出让较小画面可见面积最大、且两侧观感比例最接近 1:1 的方案。
+    """
+    if mode == "horizontal":
+        return Qt.Horizontal, (500, 500), "手动 · 左右并排"
+    if mode == "vertical":
+        return Qt.Vertical, (500, 500), "手动 · 上下堆叠"
+    if len(dims) < 2 or not all(w > 0 and h > 0 for w, h in dims[:2]):
+        return Qt.Horizontal, (500, 500), "自动布局"
+
+    (w0, h0), (w1, h1) = dims[0], dims[1]
+    p0, p1 = (w0 < h0), (w1 < h1)
+    r0 = max(0.25, min(4.0, w0 / float(h0)))
+    r1 = max(0.25, min(4.0, w1 / float(h1)))
+    sw = max(320.0, float(stage_w))
+    sh = max(240.0, float(stage_h))
+    gap = 10.0
+
+    if p0 and p1:
+        return Qt.Horizontal, (500, 500), "双竖屏 · 左右并排"
+    if (not p0) and (not p1):
+        # 常规或较窄预览区：上下堆叠更大；拖宽预览区（超宽屏）时自动切换左右并排
+        avail_w = max(200.0, sw - gap)
+        avail_h = max(180.0, sh - gap)
+        h_min = min(
+            _fitted_box_area(avail_w * 0.5 - 16.0, max(80.0, sh - chrome_h), r0),
+            _fitted_box_area(avail_w * 0.5 - 16.0, max(80.0, sh - chrome_h), r1),
+        )
+        v_min = min(
+            _fitted_box_area(max(120.0, sw - 16.0), max(60.0, avail_h * 0.5 - chrome_h), r0),
+            _fitted_box_area(max(120.0, sw - 16.0), max(60.0, avail_h * 0.5 - chrome_h), r1),
+        )
+        if h_min > v_min * 1.15:
+            return Qt.Horizontal, (500, 500), "双横屏 · 左右并排"
+        return Qt.Vertical, (500, 500), "双横屏 · 上下堆叠"
+
+    # 横竖混排：在当前审片区尺寸下比较左右与上下各切分比例，最大化较小视频可见面积
+
+    best = None
+    for orient in (Qt.Horizontal, Qt.Vertical):
+        for step in range(38, 63, 2):
+            f = step / 100.0
+            if orient == Qt.Horizontal:
+                avail_w = max(200.0, sw - gap)
+                a0 = _fitted_box_area(avail_w * f - 16.0, max(80.0, sh - chrome_h), r0)
+                a1 = _fitted_box_area(avail_w * (1.0 - f) - 16.0, max(80.0, sh - chrome_h), r1)
+            else:
+                avail_h = max(180.0, sh - gap)
+                a0 = _fitted_box_area(max(120.0, sw - 16.0), max(60.0, avail_h * f - chrome_h), r0)
+                a1 = _fitted_box_area(max(120.0, sw - 16.0), max(60.0, avail_h * (1.0 - f) - chrome_h), r1)
+            min_a = min(a0, a1)
+            balance = min_a / max(a0, a1, 1.0)
+            # 主目标：让较小的画面尽量大；次目标：两侧观感面积尽量接近 1:1
+            score = (min_a * (0.85 + 0.15 * balance), balance, a0 + a1)
+            if best is None or score > best[0]:
+                best = (score, orient, (int(round(f * 1000)), int(round((1.0 - f) * 1000))))
+
+    _, orient, weights = best
+    label = ("横竖混排 · 左右均衡" if orient == Qt.Horizontal
+             else "横竖混排 · 上下均衡")
+    return orient, weights, label
+
+
 class MatchTimeline(QSlider):
-    """审片时间轴：精准标出当前播放进度与指纹确认的共享匹配区间。"""
+    """审片时间轴：支持点击直达任意时间点，精准标出指纹共享匹配区间。"""
 
     def __init__(self, parent=None):
         super().__init__(Qt.Horizontal, parent)
@@ -65,13 +267,38 @@ class MatchTimeline(QSlider):
         self._duration = max(0, int(duration))
         self.update()
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.maximum() > self.minimum():
+            opt = QStyleOptionSlider()
+            self.initStyleOption(opt)
+            groove = self.style().subControlRect(
+                QStyle.CC_Slider, opt, QStyle.SC_SliderGroove, self)
+            handle = self.style().subControlRect(
+                QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+            if groove.width() > 0 and not handle.contains(event.pos()):
+                val = QStyle.sliderValueFromPosition(
+                    self.minimum(), self.maximum(),
+                    event.pos().x() - groove.left(), groove.width())
+                self.setValue(val)
+                self.sliderMoved.emit(val)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
     def paintEvent(self, event):
         super().paintEvent(event)
         if not self._duration or self.range_start is None or self.range_end is None:
             return
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        groove = self.style().subControlRect(
+            QStyle.CC_Slider, opt, QStyle.SC_SliderGroove, self)
+        handle = self.style().subControlRect(
+            QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+        if groove.width() <= 0:
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        groove = self.rect().adjusted(6, 0, -6, 0)
         cy = groove.center().y()
         width = max(1, groove.width())
         f0 = max(0.0, min(1.0, self.range_start / self._duration))
@@ -79,17 +306,14 @@ class MatchTimeline(QSlider):
         x0 = groove.left() + width * f0
         x1 = groove.left() + width * f1
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(52, 211, 153, 185))
+        painter.setBrush(QColor(52, 211, 153, 195))
         painter.drawRoundedRect(QRectF(x0, cy - 2.5, max(4.0, x1 - x0), 5.0), 2.5, 2.5)
-        # Re-paint the playhead thumb cleanly on top of the emerald match bar
-        span = max(1, self.maximum() - self.minimum())
-        pos_frac = max(0.0, min(1.0, (self.value() - self.minimum()) / span))
-        hx = groove.left() + width * pos_frac
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.setPen(QColor("#2563EB"))
-        from PyQt5.QtGui import QPen
-        painter.setPen(QPen(QColor("#2563EB"), 2.0))
-        painter.drawEllipse(QRectF(hx - 6.0, cy - 6.0, 12.0, 12.0))
+        # 按 Qt 真实手柄中心重绘高亮播放头，避免出现双圆错位重影
+        if handle.isValid():
+            hc = handle.center()
+            painter.setBrush(QColor("#FFFFFF"))
+            painter.setPen(QPen(QColor("#2563EB"), 2.0))
+            painter.drawEllipse(QRectF(hc.x() - 6.0, hc.y() - 6.0, 12.0, 12.0))
         painter.end()
 
 
@@ -132,6 +356,9 @@ class MainWindow(QMainWindow):
                 f"已载入上次扫描目录：{last_root}（指纹与比对结果会从索引复用）",
                 "info")
         self.ocr_check.setChecked(self.settings.value("enable_ocr", False, type=bool))
+        saved_layout = self.settings.value("compare_layout_mode", "auto", type=str)
+        if saved_layout in ("auto", "horizontal", "vertical"):
+            self._set_compare_layout_mode(saved_layout, persist=False)
 
         # 初始空态
         self.empty_state.configure(
@@ -251,7 +478,7 @@ class MainWindow(QMainWindow):
         self.btn_start.clicked.connect(self.on_start)
 
         self.btn_stop = QPushButton("停止")
-        self.btn_stop.setObjectName("dangerBtn")
+        self.btn_stop.setObjectName("stopBtn")
         self.btn_stop.setIcon(make_icon("stop", SEM_ROSE, 12))
         self.btn_stop.setIconSize(QSize(12, 12))
         self.btn_stop.setFixedHeight(34)
@@ -528,40 +755,127 @@ class MainWindow(QMainWindow):
         stage_lay.setSpacing(10)
 
         self.preview_stack = QStackedWidget()
-        self.preview_image_label = QLabel("在左侧选择分组或文件\n图片与多路视频将在此处同步对照")
-        self.preview_image_label.setAlignment(Qt.AlignCenter)
+        self.preview_image_label = MediaCanvas(
+            "在左侧选择分组或文件\n图片与多路视频将在此处同步对照")
         self.preview_image_label.setMinimumHeight(180)
-        self.preview_image_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.preview_image_label.setObjectName("previewArea")
         self.preview_stack.addWidget(self.preview_image_label)
 
         compare_widget = QWidget()
         compare_layout = QVBoxLayout(compare_widget)
         compare_layout.setContentsMargins(0, 0, 0, 0)
-        compare_layout.setSpacing(10)
+        compare_layout.setSpacing(8)
 
-        self.video_pair_splitter = QSplitter(Qt.Horizontal)
-        self.video_pair_splitter.setObjectName("videoPairSplitter")
-        self.video_pair_splitter.setChildrenCollapsible(False)
-        self.video_pair_splitter.setHandleWidth(10)
-        self.video_pair_splitter.setMinimumSize(340, 220)
+        # ---- Compact Stage Toolbar: Sync Play / Jump Match / Orientation Mode ----
+        self.compare_toolbar = QFrame()
+        self.compare_toolbar.setObjectName("compareStageBar")
+        self.compare_toolbar.setFixedHeight(32)
+        tb_lay = QHBoxLayout(self.compare_toolbar)
+        tb_lay.setContentsMargins(6, 3, 6, 3)
+        tb_lay.setSpacing(4)
 
-        self.video_stack_splitter = QSplitter(Qt.Vertical)
-        self.video_stack_splitter.setObjectName("videoStackSplitter")
-        self.video_stack_splitter.setChildrenCollapsible(False)
-        self.video_stack_splitter.setHandleWidth(10)
-        self.video_stack_splitter.setMinimumSize(340, 220)
+        self.btn_sync_play = QPushButton("同步播放")
+        self.btn_sync_play.setObjectName("segBtn")
+        self.btn_sync_play.setIcon(make_icon("play", TEXT_PRIMARY, 11))
+        self.btn_sync_play.setIconSize(QSize(11, 11))
+        self.btn_sync_play.setToolTip("同时播放或暂停当前所有对照视频")
+        self.btn_sync_play.clicked.connect(self._toggle_sync_play)
 
+        self.btn_jump_match = QPushButton("匹配起点")
+        self.btn_jump_match.setObjectName("segBtn")
+        self.btn_jump_match.setIcon(make_icon("jump_match", SEM_GREEN, 11))
+        self.btn_jump_match.setIconSize(QSize(11, 11))
+        self.btn_jump_match.setToolTip("将所有对照视频同步定位到指纹匹配区间的起点")
+        self.btn_jump_match.clicked.connect(self._jump_to_match_start)
+
+        self.layout_mode_hint = QLabel("")
+        self.layout_mode_hint.setObjectName("layoutHint")
+        self.layout_mode_hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        self.btn_layout_auto = QPushButton("自动")
+        self.btn_layout_auto.setObjectName("segBtn")
+        self.btn_layout_auto.setCheckable(True)
+        self.btn_layout_auto.setChecked(True)
+        self.btn_layout_auto.setToolTip("按画面方向自动排布：双竖屏左右并排、双横屏上下堆叠、横竖混排等面积均衡")
+        self.btn_layout_auto.clicked.connect(lambda: self._set_compare_layout_mode("auto"))
+
+        self.btn_layout_h = QPushButton("左右")
+        self.btn_layout_h.setObjectName("segBtn")
+        self.btn_layout_h.setIcon(make_icon("layout_h", TEXT_SECONDARY, 12))
+        self.btn_layout_h.setIconSize(QSize(12, 12))
+        self.btn_layout_h.setCheckable(True)
+        self.btn_layout_h.setToolTip("强制左右等宽并排对照")
+        self.btn_layout_h.clicked.connect(lambda: self._set_compare_layout_mode("horizontal"))
+
+        self.btn_layout_v = QPushButton("上下")
+        self.btn_layout_v.setObjectName("segBtn")
+        self.btn_layout_v.setIcon(make_icon("layout_v", TEXT_SECONDARY, 12))
+        self.btn_layout_v.setIconSize(QSize(12, 12))
+        self.btn_layout_v.setCheckable(True)
+        self.btn_layout_v.setToolTip("强制上下等高堆叠对照")
+        self.btn_layout_v.clicked.connect(lambda: self._set_compare_layout_mode("vertical"))
+
+        tb_lay.addWidget(self.btn_sync_play)
+        tb_lay.addWidget(self.btn_jump_match)
+        tb_lay.addStretch(1)
+        tb_lay.addWidget(self.layout_mode_hint)
+        tb_lay.addWidget(self.btn_layout_auto)
+        tb_lay.addWidget(self.btn_layout_h)
+        tb_lay.addWidget(self.btn_layout_v)
+        self.compare_toolbar.setVisible(False)
+        compare_layout.addWidget(self.compare_toolbar)
+
+        # ---- Zero-Reparenting 2×2 / Dynamic Split Container ----
+        # 绝不再对 pane 调用 setParent(None) 搬迁：
+        # 1~2 路仅展示 compare_row0 并原地切换 Horizontal/Vertical；
+        # 3~4 路同时展示 compare_row0 + compare_row1 形成 2×2 网格。
+        self.compare_outer = QSplitter(Qt.Vertical)
+        self.compare_outer.setObjectName("compareSplitter")
+        self.compare_outer.setChildrenCollapsible(False)
+        self.compare_outer.setHandleWidth(8)
+        self.compare_outer.setMinimumSize(320, 220)
+
+        self.compare_row0 = QSplitter(Qt.Horizontal)
+        self.compare_row0.setObjectName("compareSplitter")
+        self.compare_row0.setChildrenCollapsible(False)
+        self.compare_row0.setHandleWidth(8)
+
+        self.compare_row1 = QSplitter(Qt.Horizontal)
+        self.compare_row1.setObjectName("compareSplitter")
+        self.compare_row1.setChildrenCollapsible(False)
+        self.compare_row1.setHandleWidth(8)
+
+        self.compare_outer.addWidget(self.compare_row0)
+        self.compare_outer.addWidget(self.compare_row1)
+        self.compare_row1.setVisible(False)
+
+        # 兼容保留旧属性引用
+        self.video_pair_splitter = self.compare_row0
+        self.video_stack_splitter = self.compare_outer
+        self._active_video_splitter = self.compare_row0
         self._vertical_orientation_mode = False
-        self._active_video_splitter = self.video_pair_splitter
+        self._layout_mode = "auto"
+        self._compare_media_kind = "video"
+        self._preview_selection_key = None
+        self._user_dragged_compare_splitter = False
+        self.compare_outer.splitterMoved.connect(self._on_compare_splitter_moved)
+        self.compare_row0.splitterMoved.connect(self._on_compare_splitter_moved)
+        self.compare_row1.splitterMoved.connect(self._on_compare_splitter_moved)
+
         self.video_widgets = []
         self.video_dimensions = []
         self.video_panes = []
         self.video_caps = []
+        self.video_type_icons = []
+        self.video_meta_badges = []
+        self.video_control_bars = []
         MAX_COMPARE_PANES = 4
         self._max_compare_panes = MAX_COMPARE_PANES
+        self._badge_meta = [("", "")] * MAX_COMPARE_PANES
         self.video_playing = [False] * MAX_COMPARE_PANES
         self.video_fps = [25.0] * MAX_COMPARE_PANES
+        self.video_total_frames = [0] * MAX_COMPARE_PANES
+        self.video_duration_ms = [0] * MAX_COMPARE_PANES
         self.video_names = []
         self.video_time_labels = []
         self.video_sliders = []
@@ -571,6 +885,8 @@ class MainWindow(QMainWindow):
         for i in range(MAX_COMPARE_PANES):
             pane = QFrame()
             pane.setObjectName("videoPaneCard")
+            pane.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            pane.setMinimumSize(140, 130)
             pane_layout = QVBoxLayout(pane)
             pane_layout.setContentsMargins(8, 7, 8, 8)
             pane_layout.setSpacing(6)
@@ -580,18 +896,20 @@ class MainWindow(QMainWindow):
             v_ico = QLabel()
             v_ico.setPixmap(make_icon_pixmap("video", TEXT_MUTED, 13))
             v_ico.setFixedSize(14, 14)
-            name = QLabel(f"视频 {i + 1}")
+            name = ElidedLabel(f"视频 {i + 1}")
             name.setObjectName("videoName")
+            meta_badge = QLabel("")
+            meta_badge.setObjectName("videoMetaBadge")
+            meta_badge.setVisible(False)
             name_row.addWidget(v_ico)
             name_row.addWidget(name, 1)
+            name_row.addWidget(meta_badge)
 
-            video = QLabel("选择视频后点击播放")
-            video.setObjectName("videoFrame")
-            video.setAlignment(Qt.AlignCenter)
-            video.setMinimumSize(150, 110)
-            video.setScaledContents(False)
+            video = MediaCanvas("选择媒体后显示预览")
 
-            controls = QHBoxLayout()
+            ctrl_widget = QWidget()
+            controls = QHBoxLayout(ctrl_widget)
+            controls.setContentsMargins(0, 0, 0, 0)
             controls.setSpacing(8)
             play = QPushButton("")
             play.setObjectName("playBtn")
@@ -603,7 +921,7 @@ class MainWindow(QMainWindow):
             slider = MatchTimeline()
             slider.setRange(0, 0)
             time_label = QLabel("00:00 / 00:00")
-            time_label.setMinimumWidth(88)
+            time_label.setMinimumWidth(84)
             time_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             time_label.setObjectName("videoTime")
             controls.addWidget(play)
@@ -612,13 +930,17 @@ class MainWindow(QMainWindow):
 
             pane_layout.addLayout(name_row)
             pane_layout.addWidget(video, 1)
-            pane_layout.addLayout(controls)
+            pane_layout.addWidget(ctrl_widget)
 
-            self.video_pair_splitter.addWidget(pane)
+            target_row = self.compare_row0 if i < 2 else self.compare_row1
+            target_row.addWidget(pane)
             self.video_panes.append(pane)
             self.video_dimensions.append((0, 0))
             self.video_widgets.append(video)
             self.video_names.append(name)
+            self.video_type_icons.append(v_ico)
+            self.video_meta_badges.append(meta_badge)
+            self.video_control_bars.append(ctrl_widget)
             self.video_time_labels.append(time_label)
             self.video_sliders.append(slider)
             self.video_play_buttons.append(play)
@@ -627,12 +949,11 @@ class MainWindow(QMainWindow):
             self.video_caps.append(None)
             if i >= 2:
                 pane.setVisible(False)
-                name.setVisible(False)
 
         self.video_layout_host = QWidget()
         self.video_layout_host_layout = QVBoxLayout(self.video_layout_host)
         self.video_layout_host_layout.setContentsMargins(0, 0, 0, 0)
-        self.video_layout_host_layout.addWidget(self.video_pair_splitter)
+        self.video_layout_host_layout.addWidget(self.compare_outer)
         compare_layout.addWidget(self.video_layout_host, 1)
 
         self.match_range_label = QLabel("")
@@ -646,11 +967,12 @@ class MainWindow(QMainWindow):
         stage_lay.addWidget(self.preview_stack, 1)
         pv.addWidget(stage_wrap, 1)
 
-        # Inspector Metadata Footer
+        # Inspector Metadata Footer (弹性高度，杜绝多行路径被裁切)
         inspector = QFrame()
         inspector.setObjectName("inspectorFooter")
-        inspector.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        inspector.setFixedHeight(64)
+        inspector.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        inspector.setMinimumHeight(52)
+        inspector.setMaximumHeight(92)
         insp_lay = QVBoxLayout(inspector)
         insp_lay.setContentsMargins(14, 8, 14, 8)
         insp_lay.setSpacing(2)
@@ -685,10 +1007,13 @@ class MainWindow(QMainWindow):
         self._frame_timer = QTimer(self)
         self._frame_timer.setInterval(33)
         self._frame_timer.timeout.connect(self._read_playing_frames)
+        # 保留 _layout_timer 属性名兼容旧生命周期，改为按需单次触发而非 500ms 轮询抖动
         self._layout_timer = QTimer(self)
-        self._layout_timer.setInterval(500)
-        self._layout_timer.timeout.connect(self._adapt_video_pair_layout)
-        self._layout_timer.start()
+        self._layout_timer.setSingleShot(True)
+        self._layout_timer.setInterval(40)
+        self._layout_timer.timeout.connect(
+            lambda: self._adapt_video_pair_layout(
+                force_equalize=not self._user_dragged_compare_splitter))
         self._flush_ocr_log_timer = QTimer(self)
         self._flush_ocr_log_timer.setInterval(1000)
         self._flush_ocr_log_timer.timeout.connect(self._flush_ocr_log)
@@ -702,7 +1027,7 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 56)
         splitter.setStretchFactor(1, 44)
         splitter.setSizes([740, 580])
-        splitter.splitterMoved.connect(lambda *_: self._adapt_tree_columns())
+        splitter.splitterMoved.connect(self._on_main_splitter_moved)
         return splitter
 
     def _build_bottom_area(self):
@@ -749,7 +1074,8 @@ class MainWindow(QMainWindow):
 
         self.btn_delete = QPushButton("移入废纸篓")
         self.btn_delete.setObjectName("dangerBtn")
-        self.btn_delete.setIcon(make_icon("trash", SEM_ROSE, 14))
+        self.btn_delete.setProperty("hasSelection", False)
+        self.btn_delete.setIcon(make_icon("trash", TEXT_SECONDARY, 14))
         self.btn_delete.setIconSize(QSize(14, 14))
         self.btn_delete.setToolTip("删除勾选的副本文件，会先弹出预演确认（Ctrl+Shift+D）")
         self.btn_delete.clicked.connect(self.on_batch_delete)
@@ -801,11 +1127,12 @@ class MainWindow(QMainWindow):
 
     def _apply_style(self):
         assets = ensure_qss_indicator_assets()
-        qss = build_stylesheet(assets)
-        self.setStyleSheet(qss)
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(qss)
+            qss = apply_darkroom_theme(app, assets)
+        else:
+            qss = build_stylesheet(assets)
+        self.setStyleSheet(qss)
 
     def _adapt_tree_columns(self):
         """在较窄窗口下自动隐藏修改时间列，保证文件名列始终清晰可读。"""
@@ -831,9 +1158,20 @@ class MainWindow(QMainWindow):
             self.append_log(f"视频进度：本批已处理 {self._ocr_log_count} 个", "info")
             self._ocr_log_count = 0
 
+    def _on_main_splitter_moved(self, *_args):
+        self._adapt_tree_columns()
+        self._refresh_all_badges()
+        if len(self.current_group_files) >= 2 and self._layout_mode == "auto":
+            self._layout_timer.start()
+
+    def _on_compare_splitter_moved(self, *_args):
+        self._user_dragged_compare_splitter = True
+        self._refresh_all_badges()
+
     def _on_detail_tab_changed(self, index):
         if self.detail_tabs.widget(index) is self.preview_box:
-            self._layout_timer.start()
+            if len(self.current_group_files) >= 2:
+                self._layout_timer.start()
         else:
             self._layout_timer.stop()
 
@@ -946,8 +1284,17 @@ class MainWindow(QMainWindow):
         self._path_media = {}
         self.selection_summary.setVisible(False)
         self._set_delete_selection_state(0)
+        self._frame_timer.stop()
+        self._layout_timer.stop()
         for idx in range(len(self.video_caps)):
             self._close_video_capture(idx)
+            self.video_dimensions[idx] = (0, 0)
+            self._badge_meta[idx] = ("", "")
+            self.video_widgets[idx].clear_media("选择媒体后显示预览")
+            self.video_meta_badges[idx].setVisible(False)
+        self._preview_selection_key = None
+        self._user_dragged_compare_splitter = False
+        self.compare_toolbar.setVisible(False)
         self.preview_image_label.setPixmap(QPixmap())
         self._preview_source_pixmap = QPixmap()
         self.preview_image_label.setText("在左侧选择分组或文件\n图片与多路视频将在此处同步对照")
@@ -1262,17 +1609,16 @@ class MainWindow(QMainWindow):
         names = "\n".join(
             f"{i + 1}. {os.path.basename(it.data(0, Qt.UserRole))}"
             for i, it in enumerate(items))
+        base = self.tree.currentItem()
+        base_path = base.data(0, Qt.UserRole) if base in items else items[-1].data(0, Qt.UserRole)
         message = QMessageBox(self)
         message.setWindowTitle("标记非重复关系")
         message.setIcon(QMessageBox.Question)
         message.setText("请选择这组文件之间的非重复关系：")
-        message.setInformativeText(names)
+        message.setInformativeText(
+            f"当前基准文件：{os.path.basename(base_path)}\n\n{names}")
         all_pairs = message.addButton("两两都不同", QMessageBox.AcceptRole)
-        base = self.tree.currentItem()
-        base_path = base.data(0, Qt.UserRole) if base in items else items[-1].data(0, Qt.UserRole)
-        base_pairs = message.addButton(
-            f"以「{os.path.basename(base_path)}」为基准，与其余都不同",
-            QMessageBox.AcceptRole)
+        base_pairs = message.addButton("以当前为基准", QMessageBox.AcceptRole)
         message.addButton("取消", QMessageBox.RejectRole)
         message.exec_()
         clicked = message.clickedButton()
@@ -1376,6 +1722,7 @@ class MainWindow(QMainWindow):
             groups.sort(key=lambda g: (_KIND_ORDER.get(g.kind, 9), -g.wasted_bytes))
 
         self.result.groups = groups
+        self._preview_selection_key = None
         self._populate_tree(self.result)
         self._path_media = {m.path: m for g in base_groups for m in g.files}
         self._update_stats(
@@ -1383,23 +1730,135 @@ class MainWindow(QMainWindow):
             self.result.similar_video_count, self.result.wasted_bytes)
         self._update_feedback_button()
 
-    # ================= 审片预览与多路视频同步对照 =================
+    # ================= 审片预览与多路媒体同步对照 =================
+    def _set_compare_layout_mode(self, mode: str, *, persist: bool = True):
+        if mode not in ("auto", "horizontal", "vertical"):
+            mode = "auto"
+        self._layout_mode = mode
+        self._user_dragged_compare_splitter = False
+        if hasattr(self, "btn_layout_auto"):
+            self.btn_layout_auto.setChecked(mode == "auto")
+            self.btn_layout_h.setChecked(mode == "horizontal")
+            self.btn_layout_v.setChecked(mode == "vertical")
+        if persist and hasattr(self, "settings"):
+            self.settings.setValue("compare_layout_mode", mode)
+        if len(getattr(self, "current_group_files", [])) >= 2:
+            self._adapt_video_pair_layout(force_equalize=True)
+
+    def _toggle_sync_play(self):
+        n_show = len(self.current_group_files)
+        if self._compare_media_kind != "video" or n_show == 0:
+            return
+        if any(self.video_playing[:n_show]):
+            for i in range(self._max_compare_panes):
+                self.video_playing[i] = False
+            self._sync_play_buttons()
+        else:
+            started = False
+            for i in range(n_show):
+                if self.video_caps[i] is not None:
+                    self.video_playing[i] = True
+                    if not started:
+                        self._sync_master_idx = i
+                        started = True
+            if started:
+                self._frame_timer.start()
+            self._sync_play_buttons()
+
+    def _jump_to_match_start(self):
+        if self._compare_media_kind != "video" or not self.current_group_files:
+            return
+        for idx, path in enumerate(self.current_group_files):
+            if self.video_caps[idx] is None:
+                continue
+            start_end = self.current_match_ranges.get(path)
+            seek_ms = int(start_end[0] * 1000) if start_end else 0
+            self._seek_capture_ms(idx, seek_ms)
+
+    def _format_dim_badge(self, w: int, h: int, path: str = "") -> tuple[str, str]:
+        """返回 (紧凑徽标, 完整徽标)：窄窗格仅显示分辨率+方向，宽窗格附带体积，避免挤占文件名。"""
+        compact = ""
+        if w > 0 and h > 0:
+            orient = "竖" if h > w else ("方" if w == h else "横")
+            compact = f"{w}×{h} {orient}"
+        parts = [compact] if compact else []
+        media = getattr(self, "_path_media", {}).get(path)
+        if media and media.size:
+            parts.append(media.size_str)
+        full = " · ".join(parts)
+        return compact or full, full
+
+    def _set_pane_badge(self, idx: int, w: int, h: int, path: str = ""):
+        compact, full = self._format_dim_badge(w, h, path)
+        self._badge_meta[idx] = (compact, full)
+        badge_lbl = self.video_meta_badges[idx]
+        badge_lbl.setToolTip(full)
+        self._update_pane_badge_display(idx)
+
+    def _update_pane_badge_display(self, idx: int):
+        if idx >= len(self._badge_meta):
+            return
+        compact, full = self._badge_meta[idx]
+        badge_lbl = self.video_meta_badges[idx]
+        if not full:
+            badge_lbl.setText("")
+            badge_lbl.setVisible(False)
+            return
+        pane_w = self.video_panes[idx].width()
+        text = full if pane_w >= 340 else compact
+        if badge_lbl.text() != text:
+            badge_lbl.setText(text)
+        badge_lbl.setVisible(True)
+
+    def _refresh_all_badges(self):
+        for i in range(len(self.video_panes)):
+            if self.video_panes[i].isVisible():
+                self._update_pane_badge_display(i)
+        if hasattr(self, "compare_toolbar") and self.compare_toolbar.isVisible():
+            tb_w = self.compare_toolbar.width()
+            self.layout_mode_hint.setVisible(tb_w == 0 or tb_w >= 460)
+
+    def _collect_group_paths(self, top) -> tuple[list[str], dict]:
+        """收集分组内全部有效文件：匹配区间内的关键对排前两位，其余成员顺延补足（最多 4 路）。"""
+        raw_ranges = top.data(0, Qt.UserRole + 4) or {}
+        valid_ranges = {p: r for p, r in raw_ranges.items() if p and os.path.isfile(p)}
+        ordered = sorted(valid_ranges.keys(),
+                         key=lambda p: (valid_ranges[p][0], p))
+        seen = set(ordered)
+        for i in range(top.childCount()):
+            p = top.child(i).data(0, Qt.UserRole)
+            if p and p not in seen and os.path.isfile(p):
+                ordered.append(p)
+                seen.add(p)
+        return ordered, valid_ranges
+
+    def _is_image_group(self, top, paths: list[str]) -> bool:
+        kind = str(top.data(0, Qt.UserRole + 2) or "")
+        if kind in (TAG_IMAGE_EXACT, TAG_IMAGE_SIMILAR):
+            return True
+        if kind.startswith("video"):
+            return False
+        path_media = getattr(self, "_path_media", {})
+        return bool(paths) and all(
+            (path_media.get(p) and path_media[p].media_type == "image") for p in paths)
+
     def on_tree_current_changed(self, current, previous):
-        if current is not None:
+        if current is not None and current is not previous:
             self.on_item_clicked(current, 0)
 
     def on_item_clicked(self, item, column):
         if item.parent() is None:
-            ranges = item.data(0, Qt.UserRole + 4) or {}
-            if ranges:
-                self._show_group_comparison(item, seek_to_match=True)
-                return
-            if item.childCount() > 0:
-                first_path = item.child(0).data(0, Qt.UserRole)
-                if first_path and os.path.isfile(first_path):
-                    self._show_preview(first_path)
+            paths, ranges = self._collect_group_paths(item)
+            if len(paths) >= 2:
+                if self._is_image_group(item, paths):
+                    self._show_image_group_comparison(item, paths)
                 else:
-                    self._set_match_range_text("")
+                    self._show_group_comparison(item, seek_to_match=bool(ranges))
+                return
+            if len(paths) == 1:
+                self._show_preview(paths[0])
+                return
+            self._set_match_range_text("")
             return
         path = item.data(0, Qt.UserRole)
         if path:
@@ -1407,10 +1866,14 @@ class MainWindow(QMainWindow):
 
     def on_item_double_clicked(self, item, column):
         top = item if item.parent() is None else item.parent()
-        ranges = top.data(0, Qt.UserRole + 4) or {}
-        if not ranges:
+        paths, ranges = self._collect_group_paths(top)
+        if len(paths) < 2:
             return
-        self._show_group_comparison(top, seek_to_match=True)
+        self._preview_selection_key = None
+        if self._is_image_group(top, paths):
+            self._show_image_group_comparison(top, paths, force=True)
+        else:
+            self._show_group_comparison(top, seek_to_match=bool(ranges), force=True)
 
     @staticmethod
     def _format_ms(ms):
@@ -1419,117 +1882,270 @@ class MainWindow(QMainWindow):
         m, s = divmod(rem, 60)
         return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
-    def _show_group_comparison(self, top, seek_to_match=False):
-        ranges = top.data(0, Qt.UserRole + 4) or {}
-        paths = list(ranges.keys())
+    def _update_compare_toolbar(self):
+        n_show = len(self.current_group_files)
+        is_video = (self._compare_media_kind == "video")
+        has_ranges = bool(self.current_match_ranges) and is_video
+        show_bar = (n_show >= 2)
+        self.compare_toolbar.setVisible(show_bar)
+        self.btn_sync_play.setVisible(is_video and n_show >= 2)
+        self.btn_jump_match.setVisible(has_ranges and n_show >= 2)
+        show_pair_btns = (n_show == 2)
+        self.btn_layout_auto.setVisible(show_pair_btns)
+        self.btn_layout_h.setVisible(show_pair_btns)
+        self.btn_layout_v.setVisible(show_pair_btns)
+
+    def _show_image_group_comparison(self, top, paths: list[str], force: bool = False):
+        shown = paths[:self._max_compare_panes]
+        sel_key = ("img_group", tuple(shown))
+        if not force and self._preview_selection_key == sel_key:
+            return
+        self._preview_selection_key = sel_key
+
+        self._frame_timer.stop()
+        for idx in range(self._max_compare_panes):
+            self._close_video_capture(idx)
+            self.video_dimensions[idx] = (0, 0)
+            self.video_playing[idx] = False
+
+        self._compare_media_kind = "image"
+        self._user_dragged_compare_splitter = False
+        self.current_match_ranges = {}
+        self.current_match_offset = None
+        self.current_match_shared_sec = 0.0
+        self.current_group_files = list(shown)
+        n_show = len(shown)
+
+        for i in range(self._max_compare_panes):
+            visible = i < n_show
+            self.video_panes[i].setVisible(visible)
+            self.video_names[i].setVisible(visible)
+            self.video_control_bars[i].setVisible(False)
+            self.video_type_icons[i].setPixmap(make_icon_pixmap("image", TEXT_MUTED, 13))
+            if not visible:
+                self.video_widgets[i].clear_media("")
+                self._badge_meta[i] = ("", "")
+                self.video_meta_badges[i].setVisible(False)
+
+        for idx, path in enumerate(shown):
+            self.video_names[idx].setText(os.path.basename(path))
+            pix = QPixmap(path)
+            if pix.isNull():
+                self.video_widgets[idx].setText("无法加载图片预览")
+                self.video_dimensions[idx] = (0, 0)
+                self._badge_meta[idx] = ("", "")
+                self.video_meta_badges[idx].setVisible(False)
+            else:
+                w, h = pix.width(), pix.height()
+                self.video_dimensions[idx] = (w, h)
+                self.video_widgets[idx].setPixmap(pix)
+                self._set_pane_badge(idx, w, h, path)
+
+        detail = str(top.data(0, Qt.UserRole + 5) or "")
+        more = (f" · 另有 {len(paths) - n_show} 张未并排显示"
+                if len(paths) > n_show else "")
+        self._set_match_range_text((detail + more).strip())
+        self._update_compare_toolbar()
+        self.preview_stack.setCurrentWidget(self.compare_widget)
+        self.detail_tabs.setCurrentWidget(self.preview_box)
+        self._adapt_video_pair_layout(force_equalize=True)
+        self._layout_timer.start()
+        self.preview_info.setText(
+            f"多图并排对照（{n_show}/{len(paths)} 张）· 拖动中间分隔线可调比例，单击单张文件可全幅审看。")
+
+    def _show_group_comparison(self, top, seek_to_match=False, force: bool = False):
+        paths, ranges = self._collect_group_paths(top)
         if len(paths) < 2:
-            paths = [top.child(i).data(0, Qt.UserRole) for i in range(top.childCount())]
-        paths = [p for p in paths if p and os.path.isfile(p)]
-        if len(paths) < 2 or not ranges:
-            self.preview_image_label.setText("此分组没有可定位的画面匹配区间。")
+            self.preview_image_label.setText("此分组可用视频不足 2 个，无法对照。")
             self.preview_stack.setCurrentWidget(self.preview_image_label)
             self._set_match_range_text("")
             return
         shown = paths[:self._max_compare_panes]
+        range_sig = tuple((p, ranges.get(p)) for p in shown)
+        sel_key = ("vid_group", tuple(shown), range_sig)
+        if not force and self._preview_selection_key == sel_key:
+            return
+        self._preview_selection_key = sel_key
+
+        self._frame_timer.stop()
+        for idx in range(self._max_compare_panes):
+            self._close_video_capture(idx)
+            self.video_dimensions[idx] = (0, 0)
+            self.video_playing[idx] = False
+
+        self._compare_media_kind = "video"
+        self._user_dragged_compare_splitter = False
         self.current_match_ranges = ranges
         self.current_match_offset = top.data(0, Qt.UserRole + 6)
         self.current_match_shared_sec = top.data(0, Qt.UserRole + 7) or 0
-        self.current_group_files = sorted(
-            shown, key=lambda p: (ranges.get(p, (float("inf"),))[0], p))
+        self.current_group_files = list(shown)
         n_show = len(self.current_group_files)
-        for i, pane in enumerate(self.video_panes):
-            pane.setVisible(i < n_show)
-            self.video_names[i].setVisible(i < n_show)
+
+        for i in range(self._max_compare_panes):
+            visible = i < n_show
+            self.video_panes[i].setVisible(visible)
+            self.video_names[i].setVisible(visible)
+            self.video_control_bars[i].setVisible(visible)
+            self.video_type_icons[i].setPixmap(make_icon_pixmap("video", TEXT_MUTED, 13))
+            if not visible:
+                self.video_widgets[i].clear_media("")
+                self._badge_meta[i] = ("", "")
+                self.video_meta_badges[i].setVisible(False)
+                self.video_sliders[i].set_match_range(None, None, 0)
+
         self._pending_video_seek = [None] * self._max_compare_panes
+        # 先显示对照容器再统一打开解码器并一次性排布，避免旧分组尺寸污染或窗格被挤成一大一小
+        self._update_compare_toolbar()
+        self.preview_stack.setCurrentWidget(self.compare_widget)
+        self.detail_tabs.setCurrentWidget(self.preview_box)
+
         for idx, path in enumerate(self.current_group_files):
             start_end = ranges.get(path)
             self.video_names[idx].setText(os.path.basename(path))
-            self._open_video_capture(idx, path)
-            if start_end:
+            opened = self._open_video_capture(idx, path, adapt_layout=False)
+            if opened and start_end:
+                dur_ms = self.video_sliders[idx].maximum()
                 self.video_sliders[idx].set_match_range(
-                    start_end[0] * 1000, start_end[1] * 1000,
-                    self.video_sliders[idx].maximum())
-                seek_ms = int(start_end[0] * 1000) if seek_to_match else 0
-                self._pending_video_seek[idx] = None
-                self.video_sliders[idx].setValue(seek_ms)
-                self._seek_capture_ms(idx, seek_ms)
-            else:
+                    start_end[0] * 1000, start_end[1] * 1000, dur_ms)
+                if seek_to_match:
+                    seek_ms = int(start_end[0] * 1000)
+                    self._seek_capture_ms(idx, seek_ms, adapt_layout=False)
+            elif opened:
                 self.video_sliders[idx].set_match_range(
                     None, None, self.video_sliders[idx].maximum())
-                self._pending_video_seek[idx] = None
-        rlist = [f"{os.path.basename(p)} {a:.2f}–{b:.2f}s"
-                 for p, (a, b) in ranges.items()]
-        more = (f" · 另有 {len(paths) - n_show} 个成员未并排显示"
-                if len(paths) > n_show else "")
-        self._set_match_range_text(
-            f"指纹共同区间：{self.current_match_shared_sec:.1f}s · "
-            + "  |  ".join(rlist)
-            + (f" · 偏移 {self.current_match_offset:+.2f}s"
-               if self.current_match_offset is not None else "")
-            + more)
-        self.preview_stack.setCurrentWidget(self.compare_widget)
-        self.detail_tabs.setCurrentWidget(self.preview_box)
-        self.preview_info.setText(
-            "同步审片模式：绿色时间轴区段为指纹匹配区间；点击任一播放键或拖动进度条即可多路同步核对。")
+
+        # 所有视频真实宽高全部读出后，一次性完成方向自适应与等分/等面积切分
+        self._adapt_video_pair_layout(force_equalize=True)
+        self._layout_timer.start()
+        self._sync_play_buttons()
+
+        if ranges:
+            rlist = [f"{os.path.basename(p)} {a:.2f}–{b:.2f}s"
+                     for p, (a, b) in ranges.items()]
+            more = (f" · 另有 {len(paths) - n_show} 个成员未并排显示"
+                    if len(paths) > n_show else "")
+            self._set_match_range_text(
+                f"指纹共同区间：{self.current_match_shared_sec:.1f}s · "
+                + "  |  ".join(rlist)
+                + (f" · 偏移 {self.current_match_offset:+.2f}s"
+                   if self.current_match_offset is not None else "")
+                + more)
+            self.preview_info.setText(
+                "同步审片模式：绿色时间轴区段为指纹匹配区间；点「同步播放」或拖动进度条即可多路同步核对。")
+        else:
+            kind = str(top.data(0, Qt.UserRole + 2) or "")
+            more = (f"（展示前 {n_show}/{len(paths)} 个）" if len(paths) > n_show else "")
+            self._set_match_range_text(
+                f"{LABELS.get(kind, '视频分组')}对照{more}：从 00:00 开始同步核对")
+            self.preview_info.setText(
+                "多路视频同步对照：点击「同步播放」或拖动进度条即可同步审看，支持上方切换左右/上下排布。")
 
     def _show_single_video(self, path):
         media = getattr(self, "_path_media", {}).get(path)
         if media and media.media_type == "image":
             self._show_preview(path)
             return
+        sel_key = ("vid_single", path)
+        if self._preview_selection_key == sel_key:
+            return
+        self._preview_selection_key = sel_key
+
+        self._frame_timer.stop()
+        self._compare_media_kind = "video"
         self.current_group_files = [path]
         self.current_match_ranges = {}
         self._pending_video_seek = [None] * self._max_compare_panes
+        self.video_dimensions = [(0, 0)] * self._max_compare_panes
+
+        self.compare_row0.setVisible(True)
+        self.compare_row1.setVisible(False)
         self.video_panes[0].setVisible(True)
         self.video_names[0].setVisible(True)
+        self.video_control_bars[0].setVisible(True)
+        self.video_type_icons[0].setPixmap(make_icon_pixmap("video", TEXT_MUTED, 13))
         for i in range(1, self._max_compare_panes):
             self.video_panes[i].setVisible(False)
             self.video_names[i].setVisible(False)
-            self.video_names[i].setText("选择分组以加载对照视频")
+            self.video_control_bars[i].setVisible(False)
+            self.video_meta_badges[i].setVisible(False)
             self.video_sliders[i].set_match_range(None, None, 0)
             self._close_video_capture(i)
-            self.video_widgets[i].setText("选择视频分组后显示对照")
+            self.video_widgets[i].clear_media("")
             self.video_playing[i] = False
         self.video_playing[0] = False
+        self._update_compare_toolbar()
         self._sync_play_buttons()
         self._set_match_range_text("")
         self.video_names[0].setText(os.path.basename(path))
         self.video_sliders[0].set_match_range(None, None, 0)
-        self._open_video_capture(0, path)
         self.preview_stack.setCurrentWidget(self.compare_widget)
         self.detail_tabs.setCurrentWidget(self.preview_box)
-        self.preview_info.setText(f"源文件：{path}\n单视频审看模式 · 拖动时间轴定位，单击所属分组可开启多路同步对照。")
+        self._open_video_capture(0, path, adapt_layout=False)
+        self.preview_info.setText(
+            f"源文件：{path}\n单视频审看模式 · 拖动时间轴定位，单击所属分组或双击该行可开启多路同步对照。")
 
-    def _adapt_video_pair_layout(self):
-        if len(self.current_group_files) < 2:
+    def _adapt_video_pair_layout(self, force_equalize: bool = False):
+        """零搬迁自适应排布：1 路全幅、2 路按横竖/混排智能排布、3~4 路自动 2×2 网格。"""
+        n_show = len(self.current_group_files)
+        if n_show <= 1:
+            self.compare_row0.setVisible(True)
+            self.compare_row1.setVisible(False)
+            self.layout_mode_hint.setText("")
+            self._refresh_all_badges()
             return
-        dims = [self.video_dimensions[i]
-                for i in range(len(self.current_group_files))]
-        if not all(w > 0 and h > 0 for w, h in dims):
+
+        stage_w = max(self.video_layout_host.width(), self.compare_outer.width(), 440)
+        stage_h = max(self.video_layout_host.height(), self.compare_outer.height(), 320)
+
+        if n_show >= 3:
+            self.compare_row0.setOrientation(Qt.Horizontal)
+            self.compare_row1.setOrientation(Qt.Horizontal)
+            self.compare_row0.setVisible(True)
+            self.compare_row1.setVisible(True)
+            for i in range(self._max_compare_panes):
+                self.video_panes[i].setVisible(i < n_show)
+            self._vertical_orientation_mode = False
+            self._active_video_splitter = self.compare_outer
+            self.layout_mode_hint.setText(f"{n_show} 路 · 2×2 网格")
+            if force_equalize:
+                half_h = max(120, stage_h // 2)
+                half_w = max(160, stage_w // 2)
+                self.compare_outer.setSizes([half_h, half_h])
+                self.compare_row0.setSizes([half_w, half_w])
+                self.compare_row1.setSizes([half_w, half_w] if n_show == 4 else [stage_w, 0])
+            self._refresh_all_badges()
+            QTimer.singleShot(0, self._refresh_all_badges)
             return
-        landscape = all(w >= h for w, h in dims)
-        mixed = any((d[0] >= d[1]) != (dims[0][0] >= dims[0][1]) for d in dims[1:])
-        vertical = bool(landscape or mixed)
-        if vertical == self._vertical_orientation_mode:
-            return
-        old_sizes = self._active_video_splitter.sizes()
-        n_show = max(2, len(self.current_group_files))
-        for pane in self.video_panes:
-            self.video_layout_host_layout.removeWidget(pane)
-            pane.setParent(None)
-        old_splitter = self._active_video_splitter
-        self.video_layout_host_layout.removeWidget(old_splitter)
-        old_splitter.setParent(None)
-        self._active_video_splitter = (
-            self.video_stack_splitter if vertical else self.video_pair_splitter)
-        for pane in self.video_panes:
-            self._active_video_splitter.addWidget(pane)
-        self.video_layout_host_layout.addWidget(self._active_video_splitter)
-        self._active_video_splitter.setSizes(
-            [max(1, (sum(old_sizes) or n_show) // n_show)] * n_show)
+
+        # n_show == 2：使用单一 compare_row0 原地切换方向与权重，绝不 reparent
+        self.compare_row0.setVisible(True)
+        self.compare_row1.setVisible(False)
+        self.video_panes[0].setVisible(True)
+        self.video_panes[1].setVisible(True)
+        self.video_panes[2].setVisible(False)
+        self.video_panes[3].setVisible(False)
+
+        chrome_h = 74 if self._compare_media_kind == "video" else 40
+        orient, (w0, w1), hint = choose_pair_layout(
+            self.video_dimensions[:2], stage_w, stage_h,
+            mode=self._layout_mode, chrome_h=chrome_h)
+        self.layout_mode_hint.setText(hint)
+        vertical = (orient == Qt.Vertical)
+        orient_changed = (self.compare_row0.orientation() != orient)
         self._vertical_orientation_mode = vertical
+        self._active_video_splitter = self.compare_row0
+        if orient_changed:
+            self.compare_row0.setOrientation(orient)
+        if orient_changed or force_equalize:
+            total_span = max(240, (stage_h if vertical else stage_w) - 8)
+            s0 = max(120, int(round(total_span * w0 / max(1, w0 + w1))))
+            s1 = max(120, total_span - s0)
+            self.compare_row0.setSizes([s0, s1])
+            self.compare_outer.setSizes([stage_h, 0])
+        self._refresh_all_badges()
+        QTimer.singleShot(0, self._refresh_all_badges)
 
-    def _open_video_capture(self, idx, path):
+    def _open_video_capture(self, idx, path, *, adapt_layout: bool = True):
         try:
             import cv2
             self._close_video_capture(idx)
@@ -1537,6 +2153,7 @@ class MainWindow(QMainWindow):
             if not cap.isOpened():
                 self.video_widgets[idx].setText("无法打开该视频的预览流")
                 self.video_time_labels[idx].setText("读取失败")
+                self.video_meta_badges[idx].setVisible(False)
                 return False
             self.video_caps[idx] = cap
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
@@ -1544,12 +2161,18 @@ class MainWindow(QMainWindow):
                 fps = 25.0
             self.video_fps[idx] = fps
             total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            self.video_total_frames[idx] = max(0, total)
             duration_ms = int(total / fps * 1000) if total > 0 else 0
+            self.video_duration_ms[idx] = duration_ms
+            cap_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            cap_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            if cap_w > 0 and cap_h > 0:
+                self.video_dimensions[idx] = (cap_w, cap_h)
             self.video_sliders[idx].setRange(0, duration_ms)
             self.video_sliders[idx].setValue(0)
             self.video_sliders[idx].set_match_range(None, None, duration_ms)
             self.video_time_labels[idx].setText(f"00:00 / {self._format_ms(duration_ms)}")
-            self._read_video_frame(idx)
+            self._read_video_frame(idx, adapt_layout=adapt_layout)
             self.video_widgets[idx].setToolTip(f"OpenCV 播放源：{path}")
             return True
         except Exception as e:
@@ -1573,7 +2196,7 @@ class MainWindow(QMainWindow):
             self.video_play_buttons[idx].setIcon(make_icon("play", TEXT_PRIMARY, 12))
             self.video_play_buttons[idx].setToolTip("播放")
 
-    def _read_video_frame(self, idx):
+    def _read_video_frame(self, idx, *, adapt_layout: bool = True):
         cap = self.video_caps[idx]
         if cap is None:
             return False
@@ -1585,18 +2208,23 @@ class MainWindow(QMainWindow):
                 self._sync_play_buttons()
                 return False
             raw_h, raw_w = frame.shape[:2]
-            if self.video_dimensions[idx] != (raw_w, raw_h):
+            dim_changed = self.video_dimensions[idx] != (raw_w, raw_h)
+            if dim_changed:
                 self.video_dimensions[idx] = (raw_w, raw_h)
-                self._adapt_video_pair_layout()
+            path = (self.current_group_files[idx]
+                    if idx < len(self.current_group_files) else "")
+            self._set_pane_badge(idx, raw_w, raw_h, path)
+            if dim_changed and adapt_layout and len(self.current_group_files) >= 2:
+                self._adapt_video_pair_layout(force_equalize=True)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             h, w, ch = rgb.shape
             image = QImage(rgb.data, w, h, ch * w, QImage.Format_RGB888).copy()
-            pix = QPixmap.fromImage(image).scaled(
-                self.video_widgets[idx].size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.video_widgets[idx].setPixmap(pix)
-            position_ms = int(cap.get(cv2.CAP_PROP_POS_MSEC) or
-                              cap.get(cv2.CAP_PROP_POS_FRAMES) / self.video_fps[idx] * 1000)
-            self._on_video_position(idx, position_ms)
+            # 传入原始分辨率 QPixmap，由 MediaCanvas 在 paintEvent 实时等比高清缩放
+            self.video_widgets[idx].setPixmap(QPixmap.fromImage(image))
+            pos_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+            if not pos_ms or pos_ms < 0:
+                pos_ms = cap.get(cv2.CAP_PROP_POS_FRAMES) / self.video_fps[idx] * 1000.0
+            self._on_video_position(idx, int(max(0.0, pos_ms)))
             return True
         except Exception as e:
             self.video_playing[idx] = False
@@ -1611,6 +2239,9 @@ class MainWindow(QMainWindow):
             return
         if self.video_playing[idx]:
             self.video_playing[idx] = False
+            if len(self.current_group_files) > 1:
+                for other in range(len(self.current_group_files)):
+                    self.video_playing[other] = False
         else:
             self.video_playing[idx] = True
             if len(self.current_group_files) > 1:
@@ -1622,12 +2253,19 @@ class MainWindow(QMainWindow):
         self._sync_play_buttons()
 
     def _sync_play_buttons(self):
+        any_playing = False
         for i, playing in enumerate(self.video_playing):
+            any_playing = any_playing or playing
             btn = self.video_play_buttons[i]
             btn.setIcon(make_icon("pause" if playing else "play",
                                   "#FFFFFF" if playing else TEXT_PRIMARY, 12))
             btn.setToolTip("暂停" if playing else "播放")
-        if not any(self.video_playing):
+        if hasattr(self, "btn_sync_play"):
+            self.btn_sync_play.setText("全部暂停" if any_playing else "同步播放")
+            self.btn_sync_play.setIcon(make_icon(
+                "pause" if any_playing else "play",
+                ACCENT_BLUE_HOVER if any_playing else TEXT_PRIMARY, 11))
+        if not any_playing:
             self._frame_timer.stop()
 
     def _seek_video(self, idx, position):
@@ -1650,45 +2288,90 @@ class MainWindow(QMainWindow):
             self._seek_capture_ms(other, max(0, desired))
         self._player_sync_busy = False
 
-    def _seek_capture_ms(self, idx, position):
+    def _seek_capture_ms(self, idx, position, *, adapt_layout: bool = True):
+        """稳健定位：先钳位避免越界 EOF；MSEC 定位失败自动回退帧号与首帧，杜绝黑屏。"""
         cap = self.video_caps[idx]
         if cap is None:
             return
         try:
             import cv2
-            cap.set(cv2.CAP_PROP_POS_MSEC, max(0, int(position)))
-            self._read_video_frame(idx)
+            dur = self.video_duration_ms[idx] if idx < len(self.video_duration_ms) else 0
+            target_ms = max(0, int(position))
+            if dur > 200:
+                target_ms = min(target_ms, dur - 150)
+            cap.set(cv2.CAP_PROP_POS_MSEC, target_ms)
+            if self._read_video_frame(idx, adapt_layout=adapt_layout):
+                return
+            # 回退 1：按 fps 换算帧号定位（部分 MKV/HEVC/VFR 流 MSEC seek 不可靠）
+            fps = self.video_fps[idx] if idx < len(self.video_fps) else 25.0
+            total_f = self.video_total_frames[idx] if idx < len(self.video_total_frames) else 0
+            frame_idx = int(round(target_ms * fps / 1000.0))
+            if total_f > 2:
+                frame_idx = min(frame_idx, total_f - 2)
+            cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, frame_idx))
+            if self._read_video_frame(idx, adapt_layout=adapt_layout):
+                return
+            # 回退 2：回到第 0 帧，确保画面不空白
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            self._read_video_frame(idx, adapt_layout=adapt_layout)
         except Exception as e:
             self.video_time_labels[idx].setText("定位失败")
             self.video_widgets[idx].setToolTip(str(e))
 
     def _read_playing_frames(self):
+        """顺滑同步播放：从流以顺序读帧为主，仅在漂移超过 450ms 时才 seek 纠偏，
+        彻底告别每 33ms 强制关键帧 seek 导致的严重卡顿。"""
         if not any(self.video_playing):
             self._frame_timer.stop()
             return
         source = self._sync_master_idx
-        if self.video_caps[source] is not None and self.video_playing[source]:
-            self._read_video_frame(source)
-            source_pos = self.video_sliders[source].value()
-            ranges = [self.current_match_ranges.get(p) for p in self.current_group_files]
-            for target in range(len(self.current_group_files)):
-                if target == source:
-                    continue
-                if self.video_caps[target] is None or not self.video_playing[target]:
-                    continue
-                if ranges[source] and ranges[target]:
-                    relative = source_pos - int(ranges[source][0] * 1000)
-                    desired = int(ranges[target][0] * 1000) + relative
-                else:
-                    desired = source_pos
-                if desired >= self.video_sliders[target].maximum():
-                    self.video_playing[target] = False
-                else:
-                    self._seek_capture_ms(target, max(0, desired))
-            if source_pos >= self.video_sliders[source].maximum():
-                self.video_playing[source] = False
+        if self.video_caps[source] is None or not self.video_playing[source]:
+            active = next((i for i, p in enumerate(self.video_playing)
+                           if p and self.video_caps[i] is not None), None)
+            if active is None:
                 self._frame_timer.stop()
-            self._sync_play_buttons()
+                self._sync_play_buttons()
+                return
+            source = self._sync_master_idx = active
+
+        if not self._read_video_frame(source, adapt_layout=False):
+            self.video_playing[source] = False
+        source_pos = self.video_sliders[source].value()
+        if self.video_sliders[source].maximum() > 0 and source_pos >= self.video_sliders[source].maximum() - 80:
+            self.video_playing[source] = False
+
+        ranges = [self.current_match_ranges.get(p) for p in self.current_group_files]
+        for target in range(len(self.current_group_files)):
+            if target == source:
+                continue
+            cap_t = self.video_caps[target]
+            if cap_t is None or not self.video_playing[target]:
+                continue
+            if ranges[source] and ranges[target]:
+                relative = source_pos - int(ranges[source][0] * 1000)
+                desired = int(ranges[target][0] * 1000) + relative
+            else:
+                desired = source_pos
+            max_t = self.video_sliders[target].maximum()
+            if max_t > 0 and desired >= max_t - 80:
+                self.video_playing[target] = False
+                continue
+            desired = max(0, desired)
+            cur_t = self.video_sliders[target].value()
+            drift = desired - cur_t
+            if -350 <= drift <= 450:
+                # 正常同步窗口内直接顺序读下一帧；略落后时最多快进抓 3 帧追齐
+                if drift > 90:
+                    for _ in range(min(3, int(drift // 45))):
+                        cap_t.grab()
+                self._read_video_frame(target, adapt_layout=False)
+            elif 450 < drift <= 1200:
+                for _ in range(min(8, int(drift // 45))):
+                    cap_t.grab()
+                self._read_video_frame(target, adapt_layout=False)
+            else:
+                self._seek_capture_ms(target, desired, adapt_layout=False)
+        self._sync_play_buttons()
 
     def _on_video_duration(self, idx, duration):
         pass
@@ -1725,16 +2408,19 @@ class MainWindow(QMainWindow):
         try:
             if media and media.media_type == "image":
                 pix = QPixmap(path)
+                self._frame_timer.stop()
                 for idx in range(len(self.video_caps)):
                     self._close_video_capture(idx)
+                self._preview_selection_key = ("img_single", path)
                 self.current_group_files = []
                 self.current_match_ranges = {}
+                self.compare_toolbar.setVisible(False)
                 self.preview_stack.setCurrentWidget(self.preview_image_label)
                 self._preview_source_pixmap = pix
                 if pix.isNull():
                     self.preview_image_label.setText("无法加载图片预览")
                 else:
-                    self.preview_image_label.setPixmap(self._scaled(pix))
+                    self.preview_image_label.setPixmap(pix)
                 self.detail_tabs.setCurrentWidget(self.preview_box)
             else:
                 self._show_single_video(path)
@@ -1744,18 +2430,22 @@ class MainWindow(QMainWindow):
             self.preview_image_label.setText(f"预览失败：{e}")
             self.preview_stack.setCurrentWidget(self.preview_image_label)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._adapt_tree_columns()
+        self._refresh_all_badges()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._adapt_tree_columns()
-        if hasattr(self, "preview_image_label"):
-            pixmap = self.preview_image_label.pixmap()
-            if pixmap is not None and not pixmap.isNull():
-                self._refresh_image_preview()
+        self._refresh_all_badges()
+        if len(getattr(self, "current_group_files", [])) >= 2 and self._layout_mode == "auto":
+            self._layout_timer.start()
 
     def _refresh_image_preview(self):
         if (self.preview_stack.currentWidget() is self.preview_image_label
                 and not self._preview_source_pixmap.isNull()):
-            self.preview_image_label.setPixmap(self._scaled(self._preview_source_pixmap))
+            self.preview_image_label.setPixmap(self._preview_source_pixmap)
 
     def _scaled(self, pix):
         area = self.preview_image_label.size()
@@ -1801,7 +2491,7 @@ class MainWindow(QMainWindow):
     def _set_delete_selection_state(self, count: int):
         has_sel = count > 0
         self.btn_delete.setProperty("hasSelection", has_sel)
-        self.btn_delete.setIcon(make_icon("trash", "#FFFFFF" if has_sel else SEM_ROSE, 14))
+        self.btn_delete.setIcon(make_icon("trash", "#FFFFFF" if has_sel else TEXT_SECONDARY, 14))
         self.btn_delete.setText(f"移入废纸篓 ({count})" if has_sel else "移入废纸篓")
         self.btn_delete.style().unpolish(self.btn_delete)
         self.btn_delete.style().polish(self.btn_delete)
@@ -1991,7 +2681,7 @@ class MainWindow(QMainWindow):
                     remaining.append(media)
             if len(remaining) >= (2 if deletable else 1):
                 groups.append(DuplicateGroup(
-                    kind=kind, files=remaining, detail=top.toolTip(0),
+                    kind=kind, files=remaining, detail=str(top.data(0, Qt.UserRole + 5) or ""),
                     match_ranges={p: r for p, r in
                                   (top.data(0, Qt.UserRole + 4) or {}).items()
                                   if any(m.path == p for m in remaining)},
@@ -2078,7 +2768,7 @@ class MainWindow(QMainWindow):
         color = LOG_COLORS.get(level, "#B6C0D1")
         tag = {"info": "INFO", "warn": "WARN", "error": "ERR ", "ocr": "OCR "}.get(level, "INFO")
         self.log_view.append(
-            f'<span style="color:#5E6778">[{tag}]</span> '
+            f'<span style="color:#7E889B">[{tag}]</span> '
             f'<span style="color:{color}">{self._escape(msg)}</span>')
         sb = self.log_view.verticalScrollBar()
         sb.setValue(sb.maximum())

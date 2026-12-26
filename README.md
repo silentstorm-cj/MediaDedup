@@ -101,7 +101,7 @@ media_dedup/
 
 ## 三、依赖清单 + 一键安装
 
-> 如需开箱即用，可直接前往本仓库 **Releases** 页面下载预打包的 `MediaDedup-v1.0.0-macOS.zip`，解压后将 `MediaDedup.app` 拖入 `/Applications`（首次打开如遇未公证拦截，请右键「打开」或运行 `xattr -cr /Applications/MediaDedup.app`）。
+> 如需开箱即用，可直接前往本仓库 **Releases** 页面下载预打包的 `MediaDedup-v1.2.0-macOS.zip`，解压后将 `MediaDedup.app` 拖入 `/Applications`（首次打开如遇未公证拦截，请右键「打开」或运行 `xattr -cr /Applications/MediaDedup.app`）。
 
 如需从源码运行，建议创建 Python 3.11 虚拟环境并安装依赖：
 
@@ -628,6 +628,14 @@ runs      root / 时间 / 组数 / 新增·变更·未变数量
 - 关闭增量：`MEDIADEDUP_NO_INDEX=1`（比对不落盘）、`MEDIADEDUP_NO_CACHE=1`
   （指纹不落盘）；两者都只是让扫描变慢，不影响任何判定
 - 索引是**可重建的派生数据**：直接删掉整个目录，下次扫描自动重建
+
+---
+
+## 十三、多路审片台与暗房视觉治理（v1.2.0）
+
+- **零搬迁多路对照与横/竖屏智能排布**：用固定 `compare_outer` + `compare_row0/row1` 分栏取代旧跨分栏搬迁，根治切方向丢失窗格；自绘 Retina 暗房画布 `MediaCanvas` + 中间省略标题 `ElidedLabel` + 窄窗格紧凑徽标彻底消除视频一大一小与标题挤压；`choose_pair_layout` 自动适配双竖屏 50/50 左右并排、双横屏上下/宽屏左右并排、横竖混排等面积均衡及 3–4 路 2×2 网格；新增顶部「同步播放 / 匹配起点 / 自动·左右·上下」控制条与顺滑顺序读帧同步。
+- **全量暗房视觉底座与弹窗重设计**：引入 `apply_darkroom_theme`（`Fusion` 代理样式 + 校准暗色 `QPalette` + macOS `NSAppearanceNameDarkAqua`）并修正 QSS 层叠顺序，彻底解决浅色系统标题栏漏白与所有 `QMessageBox` 白底白字 / 像素图标问题；重设计 `DeleteConfirmDialog` 统一破坏性红阶、双列摘要卡、向下展开相对路径清单及红框红勾永久删除升级态；修复 1024px 窄屏审片工具条裁切与 WCAG AA 对比度。
+- **回归保护**：新增离屏 UI 回归测试 `tests/test_preview_layout_ui.py`（7 场景覆盖横/竖/混排/2×2/双图与暗房弹窗亮度护栏）。
 
 ## 开源协议
 

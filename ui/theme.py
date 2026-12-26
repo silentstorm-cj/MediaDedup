@@ -5,7 +5,10 @@ retain accurate perceived color while interface chrome recedes cleanly.
 """
 from __future__ import annotations
 
-from PyQt5.QtGui import QColor
+import sys
+
+from PyQt5.QtGui import QColor, QIcon, QPalette
+from PyQt5.QtWidgets import QProxyStyle, QStyle, QStyleFactory
 
 # ---------------------------------------------------------------------------
 # Calibrated neutral tonal ramp (11-step darkroom discipline)
@@ -23,9 +26,9 @@ BORDER_CONTROL = "#2E3442"   # Interactive control outlines
 BORDER_STRONG = "#414A5E"    # Hover / focused neutral outlines
 
 TEXT_PRIMARY = "#F2F4F8"     # Primary copy & active labels
-TEXT_SECONDARY = "#A3ACBC"   # Secondary labels & metadata
-TEXT_MUTED = "#7E8799"       # Captions, paths, hints (readable on dark grounds)
-TEXT_DISABLED = "#555D6E"
+TEXT_SECONDARY = "#A9B3C4"   # Secondary labels & metadata
+TEXT_MUTED = "#8C96A8"       # Captions, paths, hints (WCAG AA >= 5.2:1 on dark grounds)
+TEXT_DISABLED = "#646D7F"
 
 # ---------------------------------------------------------------------------
 # Disciplined semantic accents
@@ -92,10 +95,85 @@ LOG_COLORS = {
 }
 
 
+class _DarkroomProxyStyle(QProxyStyle):
+    """Fusion-based darkroom style with crisp Retina vector message-box icons."""
+
+    def standardIcon(self, standardIcon, option=None, widget=None):
+        mapping = {
+            QStyle.SP_MessageBoxInformation: "info",
+            QStyle.SP_MessageBoxQuestion: "info",
+            QStyle.SP_MessageBoxWarning: "warn",
+            QStyle.SP_MessageBoxCritical: "error",
+        }
+        kind = mapping.get(standardIcon)
+        if kind is not None:
+            from ui.icons import make_empty_art
+            return QIcon(make_empty_art(kind, 38))
+        return super().standardIcon(standardIcon, option, widget)
+
+
+def build_dark_palette() -> QPalette:
+    """Calibrated Darkroom QPalette preventing macOS Light-Mode white bleed on dialogs."""
+    pal = QPalette()
+    pal.setColor(QPalette.Window, QColor(BG_GROUND))
+    pal.setColor(QPalette.WindowText, QColor(TEXT_PRIMARY))
+    pal.setColor(QPalette.Base, QColor(BG_STAGE))
+    pal.setColor(QPalette.AlternateBase, QColor(BG_PANEL))
+    pal.setColor(QPalette.ToolTipBase, QColor(BG_ELEVATED))
+    pal.setColor(QPalette.ToolTipText, QColor(TEXT_PRIMARY))
+    pal.setColor(QPalette.Text, QColor(TEXT_PRIMARY))
+    pal.setColor(QPalette.Button, QColor(BG_ELEVATED))
+    pal.setColor(QPalette.ButtonText, QColor(TEXT_PRIMARY))
+    pal.setColor(QPalette.BrightText, QColor("#FFFFFF"))
+    pal.setColor(QPalette.Link, QColor(ACCENT_BLUE_TEXT))
+    pal.setColor(QPalette.Highlight, QColor(ACCENT_BLUE))
+    pal.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
+    if hasattr(QPalette, "PlaceholderText"):
+        pal.setColor(QPalette.PlaceholderText, QColor(TEXT_MUTED))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        pal.setColor(QPalette.Disabled, role, QColor(TEXT_DISABLED))
+    return pal
+
+
+def apply_darkroom_theme(app, assets: dict[str, str] | None = None) -> str:
+    """Apply Fusion darkroom style, macOS DarkAqua chrome, calibrated QPalette, and QSS."""
+    if assets is None:
+        from ui.icons import ensure_qss_indicator_assets
+        assets = ensure_qss_indicator_assets()
+    qss = build_stylesheet(assets)
+    if app is None:
+        return qss
+
+    # 强制 macOS 窗口标题栏、原生文件对话框与阴影使用 DarkAqua，杜绝浅色系统下顶栏/弹窗漏白
+    if sys.platform == "darwin" and not app.property("_md_dark_aqua_applied"):
+        try:
+            from AppKit import NSApp, NSAppearance
+            if NSApp is not None:
+                dark = NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua")
+                if dark is not None:
+                    NSApp.setAppearance_(dark)
+        except Exception:
+            pass
+        app.setProperty("_md_dark_aqua_applied", True)
+
+    if not app.property("_md_fusion_applied"):
+        try:
+            base = QStyleFactory.create("Fusion")
+            app.setStyle(_DarkroomProxyStyle(base) if base is not None else "Fusion")
+        except Exception:
+            pass
+        app.setProperty("_md_fusion_applied", True)
+
+    app.setPalette(build_dark_palette())
+    app.setStyleSheet(qss)
+    return qss
+
+
 def build_stylesheet(assets: dict[str, str]) -> str:
     """Build the unified macOS darkroom QSS using verified ASCII asset URLs."""
     chk_off = assets["check_off"]
     chk_on = assets["check_on"]
+    chk_danger_on = assets.get("check_danger_on", chk_on)
     chk_dis = assets["check_disabled"]
     t_off = assets["tree_check_off"]
     t_on = assets["tree_check_on"]
@@ -108,22 +186,6 @@ def build_stylesheet(assets: dict[str, str]) -> str:
         font-family: ".AppleSystemUIFont", "PingFang SC", "SF Pro Text", "Helvetica Neue", Arial;
         font-size: 13px;
     }}
-    QMainWindow, QWidget#centralRoot {{
-        background: {BG_GROUND};
-        color: {TEXT_PRIMARY};
-    }}
-    QDialog {{
-        background: {BG_CHROME};
-        color: {TEXT_PRIMARY};
-    }}
-    QMessageBox {{
-        background: {BG_CHROME};
-        color: {TEXT_PRIMARY};
-    }}
-    QMessageBox QLabel {{
-        color: {TEXT_PRIMARY};
-        background: transparent;
-    }}
     QWidget {{
         background: transparent;
         color: {TEXT_PRIMARY};
@@ -131,6 +193,37 @@ def build_stylesheet(assets: dict[str, str]) -> str:
     QLabel {{
         color: {TEXT_PRIMARY};
         background: transparent;
+    }}
+    QMainWindow, QWidget#centralRoot {{
+        background: {BG_GROUND};
+        color: {TEXT_PRIMARY};
+    }}
+    QDialog, QMessageBox {{
+        background: {BG_CHROME};
+        background-color: {BG_CHROME};
+        color: {TEXT_PRIMARY};
+    }}
+    QMessageBox QLabel {{
+        color: {TEXT_PRIMARY};
+        background: transparent;
+    }}
+    QMessageBox QLabel#qt_msgbox_label {{
+        color: {TEXT_PRIMARY};
+        font-size: 13px;
+        font-weight: 600;
+    }}
+    QMessageBox QLabel#qt_msgbox_informativelabel {{
+        color: {TEXT_SECONDARY};
+        font-size: 12px;
+        font-weight: 400;
+    }}
+    QMessageBox QDialogButtonBox {{
+        background: transparent;
+    }}
+    QMessageBox QPushButton {{
+        min-width: 72px;
+        min-height: 24px;
+        padding: 5px 14px;
     }}
 
     /* ---------- Top Studio Header & Parameter Ribbon ---------- */
@@ -359,23 +452,25 @@ def build_stylesheet(assets: dict[str, str]) -> str:
     }}
 
     QPushButton#dangerBtn {{
-        background: {SEM_ROSE_BG};
-        color: {SEM_ROSE};
-        border: 1px solid {SEM_ROSE_BORDER};
+        background: transparent;
+        color: {TEXT_SECONDARY};
+        border: 1px solid {BORDER_CONTROL};
         font-weight: 500;
     }}
     QPushButton#dangerBtn:hover {{
-        background: {SEM_DANGER_FILL};
-        color: #FFFFFF;
-        border-color: {SEM_DANGER_HOVER};
+        background: {SEM_ROSE_BG};
+        color: {SEM_ROSE};
+        border-color: {SEM_ROSE_BORDER};
     }}
     QPushButton#dangerBtn:pressed {{
         background: {SEM_DANGER_PRESSED};
+        color: #FFFFFF;
+        border-color: {SEM_DANGER_FILL};
     }}
     QPushButton#dangerBtn:disabled {{
         background: transparent;
-        color: #5C494B;
-        border-color: #282023;
+        color: {TEXT_DISABLED};
+        border-color: #232834;
     }}
     QPushButton#dangerBtn[hasSelection="true"] {{
         background: {SEM_DANGER_FILL};
@@ -385,6 +480,153 @@ def build_stylesheet(assets: dict[str, str]) -> str:
     }}
     QPushButton#dangerBtn[hasSelection="true"]:hover {{
         background: {SEM_DANGER_HOVER};
+        color: #FFFFFF;
+        border-color: #F87171;
+    }}
+    QPushButton#stopBtn {{
+        background: {SEM_ROSE_BG};
+        color: {SEM_ROSE};
+        border: 1px solid {SEM_ROSE_BORDER};
+        font-weight: 500;
+    }}
+    QPushButton#stopBtn:hover {{
+        background: {SEM_DANGER_FILL};
+        color: #FFFFFF;
+        border-color: {SEM_DANGER_HOVER};
+    }}
+    QPushButton#stopBtn:disabled {{
+        background: transparent;
+        color: {TEXT_DISABLED};
+        border-color: #232834;
+    }}
+
+    /* ---------- Delete Confirmation Dialog ---------- */
+    QDialog#DeleteConfirmDialog {{
+        background-color: {BG_CHROME};
+        color: {TEXT_PRIMARY};
+    }}
+    QLabel#deleteBadge {{
+        background: {SEM_ROSE_BG};
+        border: 1px solid {SEM_ROSE_BORDER};
+        border-radius: 10px;
+    }}
+    QLabel#deleteBadge[dangerActive="true"] {{
+        background: {SEM_DANGER_FILL};
+        border: 1px solid {SEM_DANGER_HOVER};
+    }}
+    QLabel#deleteTitle {{
+        color: {TEXT_PRIMARY};
+        font-size: 16px;
+        font-weight: 600;
+    }}
+    QLabel#deleteSubtitle {{
+        color: {TEXT_SECONDARY};
+        font-size: 12px;
+    }}
+    QLabel#deleteSubtitle[dangerActive="true"] {{
+        color: {SEM_ROSE};
+        font-weight: 500;
+    }}
+    QFrame#deleteSummaryCard {{
+        background: {BG_ELEVATED};
+        border: 1px solid {BORDER_CONTROL};
+        border-radius: 10px;
+    }}
+    QFrame#deleteCardDivider {{
+        background: {BORDER_HAIRLINE};
+        max-height: 1px;
+        min-height: 1px;
+    }}
+    QLabel#deleteMetricLabel {{
+        color: {TEXT_MUTED};
+        font-size: 11px;
+        font-weight: 500;
+    }}
+    QLabel#deleteMetricValue {{
+        color: {TEXT_PRIMARY};
+        font-family: "Menlo", Monaco;
+        font-size: 16px;
+        font-weight: 700;
+    }}
+    QLabel#deleteMetricValueGreen {{
+        color: {SEM_GREEN};
+        font-family: "Menlo", Monaco;
+        font-size: 16px;
+        font-weight: 700;
+    }}
+    QLabel#deleteMetaKey {{
+        color: {TEXT_MUTED};
+        font-size: 12px;
+    }}
+    QLabel#deleteMetaVal {{
+        color: {TEXT_SECONDARY};
+        font-size: 12px;
+    }}
+    QPushButton#disclosureBtn {{
+        background: transparent;
+        color: {TEXT_SECONDARY};
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        text-align: left;
+    }}
+    QPushButton#disclosureBtn:hover {{
+        background: {BG_ELEVATED};
+        color: {TEXT_PRIMARY};
+        border-color: {BORDER_CONTROL};
+    }}
+    QPlainTextEdit#deleteFileList {{
+        background: {BG_STAGE};
+        color: {TEXT_SECONDARY};
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-family: "Menlo", Monaco;
+        font-size: 11px;
+        selection-background-color: {ACCENT_BLUE};
+    }}
+    QFrame#permanentCard {{
+        background: {BG_PANEL};
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 8px;
+    }}
+    QFrame#permanentCard[dangerActive="true"] {{
+        background: {SEM_ROSE_BG};
+        border: 1px solid {SEM_ROSE_BORDER};
+    }}
+    QLabel#permanentHint {{
+        color: {TEXT_MUTED};
+        font-size: 11px;
+    }}
+    QLabel#permanentHint[dangerActive="true"] {{
+        color: #FCA5A5;
+    }}
+    QPushButton#confirmDeleteBtn {{
+        background: {SEM_DANGER_FILL};
+        color: #FFFFFF;
+        border: 1px solid {SEM_DANGER_HOVER};
+        border-radius: 7px;
+        padding: 6px 18px;
+        min-height: 22px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QPushButton#confirmDeleteBtn:hover {{
+        background: {SEM_DANGER_HOVER};
+        border-color: #F87171;
+    }}
+    QPushButton#confirmDeleteBtn:pressed {{
+        background: {SEM_DANGER_PRESSED};
+    }}
+    QPushButton#confirmDeleteBtn[permanentAction="true"] {{
+        background: {SEM_DANGER_PRESSED};
+        border: 1px solid #F87171;
+        color: #FFFFFF;
+    }}
+    QPushButton#confirmDeleteBtn[permanentAction="true"]:hover {{
+        background: {SEM_DANGER_FILL};
     }}
 
     QPushButton#ghostBtn {{
@@ -443,8 +685,15 @@ def build_stylesheet(assets: dict[str, str]) -> str:
         color: {TEXT_PRIMARY};
     }}
     QCheckBox#permanentOpt {{
-        color: {SEM_ROSE};
+        color: {TEXT_SECONDARY};
         font-weight: 500;
+    }}
+    QCheckBox#permanentOpt:hover {{
+        color: {TEXT_PRIMARY};
+    }}
+    QCheckBox#permanentOpt[dangerActive="true"] {{
+        color: #FCA5A5;
+        font-weight: 600;
     }}
     QCheckBox::indicator {{
         width: 15px;
@@ -453,6 +702,9 @@ def build_stylesheet(assets: dict[str, str]) -> str:
     }}
     QCheckBox::indicator:checked {{
         image: url("{chk_on}");
+    }}
+    QCheckBox#permanentOpt::indicator:checked {{
+        image: url("{chk_danger_on}");
     }}
     QCheckBox::indicator:disabled {{
         image: url("{chk_dis}");
@@ -660,7 +912,45 @@ def build_stylesheet(assets: dict[str, str]) -> str:
         font-size: 12px;
         font-weight: 600;
         background: transparent;
-        padding: 2px 4px;
+        padding: 1px 2px;
+    }}
+    QLabel#videoMetaBadge {{
+        color: {TEXT_SECONDARY};
+        background: {BG_ELEVATED};
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 4px;
+        padding: 1px 5px;
+        font-family: "Menlo", Monaco;
+        font-size: 10px;
+    }}
+    QFrame#compareStageBar {{
+        background: {BG_CHROME};
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 7px;
+    }}
+    QPushButton#segBtn {{
+        background: transparent;
+        color: {TEXT_SECONDARY};
+        border: 1px solid transparent;
+        border-radius: 5px;
+        padding: 2px 7px;
+        min-height: 18px;
+        font-size: 11px;
+        font-weight: 500;
+    }}
+    QPushButton#segBtn:hover {{
+        background: {BG_HOVER};
+        color: {TEXT_PRIMARY};
+    }}
+    QPushButton#segBtn:checked {{
+        background: {ACCENT_BLUE_SOFT};
+        color: {ACCENT_BLUE_TEXT};
+        border-color: #254B82;
+        font-weight: 600;
+    }}
+    QLabel#layoutHint {{
+        color: {TEXT_MUTED};
+        font-size: 11px;
     }}
     QLabel#videoTime {{
         color: {TEXT_SECONDARY};
@@ -744,8 +1034,15 @@ def build_stylesheet(assets: dict[str, str]) -> str:
         height: 1px;
     }}
     QSplitter#videoPairSplitter::handle:horizontal,
-    QSplitter#videoStackSplitter::handle:vertical {{
+    QSplitter#videoStackSplitter::handle:vertical,
+    QSplitter#compareSplitter::handle:horizontal,
+    QSplitter#compareSplitter::handle:vertical {{
         background: transparent;
+    }}
+    QSplitter#compareSplitter::handle:horizontal:hover,
+    QSplitter#compareSplitter::handle:vertical:hover {{
+        background: {BORDER_STRONG};
+        border-radius: 2px;
     }}
 
     QScrollBar:vertical {{
@@ -810,8 +1107,14 @@ def build_stylesheet(assets: dict[str, str]) -> str:
         background: {BORDER_HAIRLINE};
         margin: 4px 8px;
     }}
-    QTreeWidget:focus, QPushButton:focus, QCheckBox:focus,
-    QSlider:focus, QComboBox:focus, QLineEdit:focus {{
+    QTreeWidget:focus, QCheckBox:focus, QSlider:focus {{
+        outline: none;
+    }}
+    QPushButton:focus {{
+        outline: none;
+        border-color: {ACCENT_BLUE_HOVER};
+    }}
+    QComboBox:focus, QLineEdit:focus {{
         outline: none;
     }}
     """

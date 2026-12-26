@@ -27,9 +27,9 @@
 | Role | Token | Hex |
 |---|---|---|
 | Primary | `TEXT_PRIMARY` | `#F2F4F8` |
-| Secondary | `TEXT_SECONDARY` | `#A3ACBC` |
-| Muted / Meta | `TEXT_MUTED` | `#7E8799` |
-| Disabled | `TEXT_DISABLED` | `#555D6E` |
+| Secondary | `TEXT_SECONDARY` | `#A9B3C4` |
+| Muted / Meta | `TEXT_MUTED` | `#8C96A8` |
+| Disabled | `TEXT_DISABLED` | `#646D7F` |
 
 ### Disciplined Semantic Palette
 
@@ -58,7 +58,8 @@
 
 ## Custom Components & Assets
 
-- **`ui/icons.py`**：基于 `QPainter` / `QPainterPath` 的 2× Retina 矢量图标工厂（零 `QtSvg` 打包依赖），并在纯 ASCII 临时目录自动生成高分 QSS 指示器资源（复选框、下拉箭头、树展开箭头），彻底规避 macOS iCloud 中文路径下 Qt5 QSS 资源加载失败问题。
-- **`ui/delegates.py` (`DuplicateTreeDelegate`)**：分组行绘制语义彩色类型胶囊、成员计数与保护徽标；文件行按可删除标记决定是否绘制复选框（不可删组彻底无勾选框），将保留项渲染为精致翡翠绿 `保留` 胶囊，路径采用中间省略（`ElideMiddle`）保留末级目录与文件名；窄屏（`< 640px`）自动隐藏修改时间列。
-- **`ui/widgets.py`**：暗房风格 `Banner`、`EmptyState` 与独立主题化 `DeleteConfirmDialog`（默认废纸篓、可展开等宽清单、永久删除二次确认）。
+- **`ui/theme.py` (`apply_darkroom_theme` & `_DarkroomProxyStyle`)**：在应用启动与主窗口初始化阶段统一启用 `Fusion` 代理样式 + 校准暗色 `QPalette` + macOS `NSAppearanceNameDarkAqua`，杜绝浅色系统下窗口标题栏与 `QMessageBox` 白底白字串色，并为全部系统消息弹窗自动替换 2× Retina 矢量图标；`QWidget` 透明规则置于 `QDialog / QMessageBox` 之前以保证弹窗底色不被覆盖。
+- **`ui/icons.py`**：基于 `QPainter` / `QPainterPath` 的 2× Retina 矢量图标工厂（零 `QtSvg` 打包依赖），并在纯 ASCII 临时目录自动生成高分 QSS 指示器资源（含默认蓝与永久删除警示红双色复选框、下拉箭头、树展开箭头），彻底规避 macOS iCloud 中文路径下 Qt5 QSS 资源加载失败问题。
+- **`ui/delegates.py` (`DuplicateTreeDelegate`)**：分组行绘制语义彩色类型胶囊、成员计数与保护徽标；文件行按可删除标记决定是否绘制复选框（不可删组彻底无勾选框），将保留项渲染为精致翡翠绿 `保留` 胶囊，选中行与待删行次级文字分别采用冷蓝/暖玫提亮色（满足 WCAG AA ≥ 4.5:1），路径采用中间省略（`ElideMiddle`）；窄屏（`< 640px`）自动隐藏修改时间列。
+- **`ui/widgets.py`**：暗房风格 `Banner`、`EmptyState` 与独立主题化 `DeleteConfirmDialog`（默认废纸篓警示红语义统一、双列指标摘要卡、按钮置顶向下展开的相对路径清单、未勾选克制/勾选后警示红复选框与升级提示、永久删除二次确认）。
 - **`assets/MediaDedup.icns` & `assets/MediaDedup_icon.png`**：遵循 Apple macOS HIG 圆角矩形规范生成的 1024×1024 多分辨率应用图标（黑曜石磨砂底板 + 半透明胶片副本层 + 蓝宝石已验证主帧）。

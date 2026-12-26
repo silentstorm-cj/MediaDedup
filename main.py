@@ -99,10 +99,12 @@ def main():
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
 
     from ui.main_window import MainWindow
+    from ui.theme import apply_darkroom_theme
 
     app = QApplication(sys.argv)
     app.setApplicationName("MediaDedup")
     app.setApplicationDisplayName("MediaDedup")
+    apply_darkroom_theme(app)
     window = MainWindow()
     window.show()
     sys.exit(app.exec_())
